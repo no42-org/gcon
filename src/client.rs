@@ -1,0 +1,602 @@
+/*
+ * Copyright 2026 Ronny Trommer <ronny@no42.org>
+ * SPDX-License-Identifier: MIT
+ */
+
+//! The public client: ordering, pacing, deadlines and the password latch.
+
+use crate::net::Network;
+use crate::quake::dialect::{Dialect, Quoting};
+use crate::quake::{self, Reply};
+use crate::{Error, Game, text};
+use std::fmt;
+use std::future::Future;
+use std::net::Ipv6Addr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep_until};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A handle to one game server. Cheap to clone. Keep one per server and clone it.
+///
+/// All calls on a client and its clones run one at a time, in call order,
+/// with the game's minimum gap between two sends to the server.
+#[derive(Clone)]
+pub struct Client {
+    server: Arc<Server>,
+    timeout: Duration,
+    network: Network,
+    /// Calls take turns through this lock, in call order. It holds the time of the last send.
+    turn: Arc<Mutex<Option<Instant>>>,
+    /// Set once the server rejects the password. Then no command is sent again.
+    /// Set while holding the turn and read again once a turn comes, so the lock orders it.
+    latched: Arc<AtomicBool>,
+}
+
+/// What `Client::new` was given.
+struct Server {
+    game: Game,
+    /// As given, for `Debug`.
+    address: String,
+    /// `None` if `address` is malformed.
+    target: Option<(String, u16)>,
+    password: String,
+}
+
+impl Client {
+    /// Does no network I/O and never fails. Works without a Tokio runtime.
+    /// `address` is an IP address or host name, with an optional port.
+    /// Without a port the game's default port is used.
+    /// A malformed address or password is reported by the first call that needs it.
+    pub fn new(game: Game, address: &str, password: &str) -> Client {
+        Client {
+            server: Arc::new(Server {
+                game,
+                address: address.to_string(),
+                target: parse_address(address, game.profile().default_port),
+                password: password.to_string(),
+            }),
+            timeout: DEFAULT_TIMEOUT,
+            network: Network::Udp,
+            turn: Arc::default(),
+            latched: Arc::default(),
+        }
+    }
+
+    /// Replaces the command deadline of 5 seconds for this handle and its later clones.
+    /// Call it before cloning: clones made earlier keep their deadline.
+    /// The deadline counts from the send.
+    pub fn with_timeout(self, timeout: Duration) -> Client {
+        Client { timeout, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_network(self, network: Network) -> Client {
+        Client { network, ..self }
+    }
+
+    /// Runs one console command and returns its complete output.
+    ///
+    /// The command is sent at most once and never retried.
+    /// `Error::Timeout` means no complete reply was seen. The command may still have run.
+    /// `Error::Auth` means the server rejected the password, has none set, or the
+    /// password is empty. A rejected password latches the client and its clones:
+    /// every later command returns `Error::Auth` without sending anything.
+    /// `Error::Invalid` means nothing was sent.
+    /// Put every player name through [`Client::quote`] before it goes into `command`.
+    ///
+    /// Dropping the future before the command is sent leaves the queue and sends nothing.
+    /// Once sent, the exchange runs to its end even if the future is dropped.
+    pub async fn command(&self, command: &str) -> Result<String, Error> {
+        let (host, port) = self.target()?;
+        let dialect = self.dialect();
+        let command = encode_command(dialect, command)?;
+        let password = encode_password(&self.server.password)?;
+        self.check_latch()?;
+
+        let network = self.network.clone();
+        let timeout = self.timeout;
+        let latched = self.latched.clone();
+        let exchange = async move {
+            let reply =
+                quake::command(&network, &host, port, dialect, &password, &command, timeout)
+                    .await?;
+            match reply {
+                Reply::Text(text) => Ok(text),
+                Reply::BadPassword => {
+                    latched.store(true, Ordering::Relaxed);
+                    Err(Error::Auth)
+                }
+                Reply::NoPassword => Err(Error::Auth),
+            }
+        };
+        // A call queued behind a rejected one finds the latch set once its turn comes.
+        self.send_in_turn(|| self.check_latch(), exchange).await
+    }
+
+    /// Quotes `value` so the game reads it as one console argument.
+    /// Pass every player name through this before putting it into a command.
+    /// Games that drop quotes get the value unchanged, so a value that would split
+    /// or change the command there is refused with `Error::Invalid`.
+    pub fn quote(&self, value: &str) -> Result<String, Error> {
+        let splits = |c: char| c.is_whitespace() || matches!(c, '"' | ';' | '$');
+        match self.dialect().quoting {
+            Quoting::Kept if !value.contains(['"', '\n', '\r']) => Ok(format!("\"{value}\"")),
+            Quoting::Lost if !value.is_empty() && !value.contains(splits) => Ok(value.to_string()),
+            _ => Err(Error::Invalid("value cannot be quoted for this game")),
+        }
+    }
+
+    /// Lines the server pushes on its own. Quake-family servers push nothing, so `next` never returns.
+    pub fn events(&self) -> Events {
+        Events { _private: () }
+    }
+
+    fn dialect(&self) -> &'static Dialect {
+        self.server.game.profile().dialect
+    }
+
+    /// The host and port to send to, or `Invalid` for a malformed address.
+    fn target(&self) -> Result<(String, u16), Error> {
+        self.server
+            .target
+            .clone()
+            .ok_or(Error::Invalid("malformed address"))
+    }
+
+    fn check_latch(&self) -> Result<(), Error> {
+        match self.latched.load(Ordering::Relaxed) {
+            true => Err(Error::Auth),
+            false => Ok(()),
+        }
+    }
+
+    /// Runs `exchange` as this client's next send.
+    ///
+    /// Waits for the turn, which comes after all earlier calls on this client and its clones.
+    /// Then calls `admit`, whose error ends the call with nothing sent.
+    /// Then waits until the game's pacing has passed since the previous send.
+    /// Dropping the returned future up to here leaves the queue and sends nothing.
+    /// `exchange` then runs in a task of its own that keeps the turn until it ends,
+    /// so it finishes even if the returned future is dropped.
+    async fn send_in_turn<T: Send + 'static>(
+        &self,
+        admit: impl FnOnce() -> Result<(), Error>,
+        exchange: impl Future<Output = Result<T, Error>> + Send + 'static,
+    ) -> Result<T, Error> {
+        let mut turn = self.turn.clone().lock_owned().await;
+        admit()?;
+        if let Some(last_send) = *turn {
+            sleep_until(last_send + self.server.game.profile().pacing).await;
+        }
+        *turn = Some(Instant::now());
+        let task = tokio::spawn(async move {
+            let result = exchange.await;
+            drop(turn);
+            result
+        });
+        // A panic in the exchange is a bug in reply handling, not the caller's.
+        task.await.unwrap_or(Err(Error::Protocol))
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("game", &self.server.game)
+            .field("address", &self.server.address)
+            .finish()
+    }
+}
+
+/// The command as the game's bytes, or why it cannot be sent.
+fn encode_command(dialect: &Dialect, command: &str) -> Result<Vec<u8>, Error> {
+    if command.contains(['\n', '\r']) {
+        return Err(Error::Invalid("command holds a line break"));
+    }
+    let bytes = text::encode(command).ok_or(Error::Invalid(
+        "command holds a character the game cannot take",
+    ))?;
+    if bytes.len() > dialect.max_command_len {
+        return Err(Error::Invalid("command too long"));
+    }
+    Ok(bytes)
+}
+
+/// The password as the game's bytes. `Auth` if it is empty.
+/// The server splits its arguments at whitespace and quotes, so those cannot be sent.
+fn encode_password(password: &str) -> Result<Vec<u8>, Error> {
+    const UNSENDABLE: Error = Error::Invalid("password cannot be sent to this game");
+    if password.is_empty() {
+        return Err(Error::Auth);
+    }
+    if password.contains(|c: char| c.is_whitespace() || c == '"') {
+        return Err(UNSENDABLE);
+    }
+    text::encode(password).ok_or(UNSENDABLE)
+}
+
+/// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
+/// `None` for an empty host, a host with whitespace, or a port outside 1 to 65535.
+fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
+    if address.parse::<Ipv6Addr>().is_ok() {
+        return Some((address.to_string(), default_port));
+    }
+    let (host, port) = match address.strip_prefix('[') {
+        Some(rest) => {
+            let (host, after) = rest.split_once(']')?;
+            host.parse::<Ipv6Addr>().ok()?;
+            match after {
+                "" => (host, None),
+                _ => (host, Some(after.strip_prefix(':')?)),
+            }
+        }
+        None => match address.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (address, None),
+        },
+    };
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return None;
+    }
+    let port = match port {
+        None => default_port,
+        Some(port) => port.parse().ok().filter(|&port| port != 0)?,
+    };
+    Some((host.to_string(), port))
+}
+
+/// Lines a server pushes on its own, from [`Client::events`].
+pub struct Events {
+    _private: (),
+}
+
+impl Events {
+    /// The next pushed line. Quake-family servers push nothing, so this never returns for them.
+    pub async fn next(&mut self) -> Option<Event> {
+        std::future::pending().await
+    }
+}
+
+/// Something a server pushed on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// One line of console output.
+    Line(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::fake::{FakeServer, Request, fake};
+    use tokio::time::{sleep, timeout};
+
+    const P: &[u8] = b"\xff\xff\xff\xffprint\n";
+    fn print(text: &str) -> Vec<u8> {
+        [P, text.as_bytes()].concat()
+    }
+
+    /// The datagram the client sends for `command` with the password `secret`.
+    fn rcon(command: &str) -> Vec<u8> {
+        [b"\xff\xff\xff\xffrcon secret ", command.as_bytes()].concat()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn client_with(game: Game, address: &str, password: &str) -> (Client, FakeServer) {
+        let (net, server) = fake();
+        (
+            Client::new(game, address, password).with_network(net),
+            server,
+        )
+    }
+
+    fn client(game: Game) -> (Client, FakeServer) {
+        client_with(game, "10.0.0.5", "secret")
+    }
+
+    /// Runs `command` and answers its request with `reply`.
+    async fn answered(
+        client: &Client,
+        server: &mut FakeServer,
+        command: &str,
+        reply: &[u8],
+    ) -> (Result<String, Error>, Request) {
+        tokio::join!(client.command(command), async {
+            let request = server.request().await;
+            request.reply(reply);
+            request
+        })
+    }
+
+    /// Spawns one `command` call per entry, in order, each on its own clone.
+    fn spawn_all(
+        client: &Client,
+        commands: &[&'static str],
+    ) -> Vec<tokio::task::JoinHandle<Result<String, Error>>> {
+        commands
+            .iter()
+            .map(|&command| {
+                let client = client.clone();
+                tokio::spawn(async move { client.command(command).await })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn addresses() {
+        let p = |a| parse_address(a, 27960);
+        assert_eq!(p("10.0.0.5"), Some(("10.0.0.5".into(), 27960)));
+        assert_eq!(p("10.0.0.5:27961"), Some(("10.0.0.5".into(), 27961)));
+        assert_eq!(p("quake-1.lan"), Some(("quake-1.lan".into(), 27960)));
+        assert_eq!(p("quake-1.lan:1234"), Some(("quake-1.lan".into(), 1234)));
+        assert_eq!(p("[::1]:27961"), Some(("::1".into(), 27961)));
+        assert_eq!(p("[::1]"), Some(("::1".into(), 27960)));
+        assert_eq!(p("::1"), Some(("::1".into(), 27960)));
+        for bad in [
+            "",
+            " ",
+            "10.0.0.5:2796O",
+            "host:0",
+            "host:99999",
+            "a b",
+            "host:",
+            "[::1",
+        ] {
+            assert_eq!(p(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn command_round_trip() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, request) = answered(&client, &mut server, "status", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+        assert_eq!(request.bytes, b"\xff\xff\xff\xffrcon secret status");
+        assert_eq!((request.host.as_str(), request.port), ("10.0.0.5", 27960));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn commands_run_in_call_order_one_gap_apart() {
+        let (client, mut server) = client(Game::Quake3);
+        let calls = spawn_all(&client, &["a", "b", "c"]);
+        let mut sent = Vec::new();
+        for command in ["a", "b", "c"] {
+            let request = server.request().await;
+            assert_eq!(request.bytes, rcon(command));
+            request.reply(&print(""));
+            sent.push(request.at);
+        }
+        assert_eq!(sent[1] - sent[0], ms(1000));
+        assert_eq!(sent[2] - sent[1], ms(1000));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pacing_comes_from_the_game() {
+        let (client, mut server) = client(Game::Quake2);
+        let calls = spawn_all(&client, &["a", "b"]);
+        let a = server.request().await;
+        a.reply(&print(""));
+        let b = server.request().await;
+        b.reply(&print(""));
+        assert_eq!(b.at - a.at, ms(600));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_command_is_sent_at_once() {
+        let (client, mut server) = client(Game::Quake3);
+        let before = Instant::now();
+        let _call = spawn_all(&client, &["a"]);
+        assert_eq!(server.request().await.at, before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gap_counts_from_the_previous_send() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, _) = answered(&client, &mut server, "a", &print("")).await;
+        assert_eq!(result, Ok("".into()));
+        sleep(ms(2000)).await;
+        let before = Instant::now();
+        let _call = spawn_all(&client, &["b"]);
+        assert_eq!(server.request().await.at, before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_starts_at_the_send() {
+        let (client, mut server) = client(Game::Quake3);
+        let mut calls = spawn_all(&client, &["a", "b"]).into_iter();
+        let a = server.request().await;
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - a.at, ms(5000));
+        let b = server.request().await;
+        assert_eq!(b.at, a.at + ms(5000));
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - b.at, ms(5000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_timeout_replaces_the_deadline() {
+        let (client, mut server) = client(Game::Quake3);
+        let client = client.with_timeout(ms(1000));
+        let mut call = spawn_all(&client, &["a"]);
+        let request = server.request().await;
+        assert_eq!(call.pop().unwrap().await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - request.at, ms(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_before_send_never_runs() {
+        let (client, mut server) = client(Game::Quake3);
+        let mut a = spawn_all(&client, &["a"]);
+        assert_eq!(server.request().await.bytes, rcon("a"));
+        assert!(timeout(ms(1000), client.command("b")).await.is_err());
+        let mut c = spawn_all(&client, &["c"]);
+        let request = server.request().await;
+        assert_eq!(request.bytes, rcon("c"));
+        request.reply(&print(""));
+        assert_eq!(a.pop().unwrap().await.unwrap(), Err(Error::Timeout));
+        assert_eq!(c.pop().unwrap().await.unwrap(), Ok("".into()));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_on_the_wire_finishes_inside() {
+        let (client, mut server) = client(Game::Quake3);
+        let mut call = Box::pin(client.command("a"));
+        let a = tokio::select! {
+            _ = &mut call => unreachable!("the server has not answered"),
+            request = server.request() => request,
+        };
+        drop(call);
+        sleep(ms(200)).await;
+        assert!(a.reply(&print("a\n")), "the exchange outlives the caller");
+        let (result, b) = answered(&client, &mut server, "b", &print("b\n")).await;
+        assert_eq!(b.at - a.at, ms(1000));
+        assert_eq!(result, Ok("b\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_password_latches() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, _) = answered(&client, &mut server, "a", &print("Bad rconpassword.\n")).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_call_behind_a_rejection_sends_nothing() {
+        let (client, mut server) = client(Game::Quake3);
+        let mut calls = spawn_all(&client, &["a", "b"]).into_iter();
+        server.request().await.reply(&print("Bad rconpassword.\n"));
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Auth));
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_server_password_does_not_latch() {
+        let (client, mut server) = client(Game::Quake3);
+        let no_password = print("No rconpassword set on the server.\n");
+        let (result, _) = answered(&client, &mut server, "a", &no_password).await;
+        assert_eq!(result, Err(Error::Auth));
+        let (result, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn empty_password_sends_nothing() {
+        let (client, mut server) = client_with(Game::Quake3, "10.0.0.5", "");
+        assert_eq!(client.command("a").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        assert!(!client.latched.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalid_input_sends_nothing() {
+        let (client, mut server) = client(Game::Quake3);
+        for command in ["a\nb", "a\rb", &"x".repeat(1024), "caf\u{e9} \u{20ac}"] {
+            assert!(
+                matches!(client.command(command).await, Err(Error::Invalid(_))),
+                "{command:?}"
+            );
+        }
+        assert!(server.try_request().is_none());
+        for (address, password) in [
+            ("10.0.0.5", "lan party"),
+            ("10.0.0.5", "a\"b"),
+            ("10.0.0.5", "\u{20ac}"),
+            ("10.0.0.5:2796O", "secret"),
+        ] {
+            let (client, mut server) = client_with(Game::Quake3, address, password);
+            assert!(
+                matches!(client.command("status").await, Err(Error::Invalid(_))),
+                "{address} {password:?}"
+            );
+            assert!(server.try_request().is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn command_of_1023_bytes_is_sent() {
+        let (client, mut server) = client(Game::Quake3);
+        let command = "x".repeat(1023);
+        let (result, request) = answered(&client, &mut server, &command, &print("")).await;
+        assert_eq!(result, Ok("".into()));
+        assert_eq!(request.bytes, rcon(&command));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clones_share_queue_and_latch() {
+        let (client, mut server) = client(Game::Quake3);
+        let clone = client.clone();
+        let (result, _) = answered(&clone, &mut server, "a", &print("Bad rconpassword.\n")).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_never_yield() {
+        let (client, _server) = client(Game::Quake3);
+        let mut events = client.events();
+        assert!(
+            timeout(Duration::from_secs(3600), events.next())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn debug_hides_the_password() {
+        let text = format!("{:?}", Client::new(Game::Quake3, "10.0.0.5", "s3cret-pw"));
+        assert!(!text.contains("s3cret-pw"));
+        assert!(text.contains("10.0.0.5"));
+    }
+
+    #[test]
+    fn new_works_without_a_runtime_and_the_client_works_in_one_later() {
+        let client = Client::new(Game::Quake3, "10.0.0.5", "secret");
+        let (net, mut server) = fake();
+        let client = client.with_network(net);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let call = tokio::spawn(async move { client.command("status").await });
+                server.request().await.reply(b"\xff\xff\xff\xffprint\nok\n");
+                assert_eq!(call.await.unwrap(), Ok("ok\n".into()));
+            });
+    }
+
+    #[test]
+    fn quote_keeps_one_argument() {
+        let q3 = Client::new(Game::Quake3, "h", "p");
+        assert_eq!(q3.quote("Sarge"), Ok("\"Sarge\"".into()));
+        assert_eq!(q3.quote("a b; quit"), Ok("\"a b; quit\"".into()));
+        assert_eq!(q3.quote(""), Ok("\"\"".into()));
+        assert!(matches!(q3.quote("a\"b"), Err(Error::Invalid(_))));
+        assert!(matches!(q3.quote("a\nb"), Err(Error::Invalid(_))));
+        let q2 = Client::new(Game::Quake2, "h", "p");
+        assert_eq!(q2.quote("Sarge"), Ok("Sarge".into()));
+        for bad in ["", "a b", "a\"b", "a;b", "$rcon_password"] {
+            assert!(matches!(q2.quote(bad), Err(Error::Invalid(_))), "{bad}");
+        }
+    }
+}
