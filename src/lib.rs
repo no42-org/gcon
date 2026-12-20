@@ -5,12 +5,14 @@
 
 #![doc = include_str!("../README.md")]
 
-#[cfg(not(feature = "quake"))]
+#[cfg(not(any(feature = "quake", feature = "goldsrc")))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
 
 mod client;
 mod error;
 mod game;
+#[cfg(feature = "goldsrc")]
+mod goldsrc;
 mod net;
 mod protocol;
 #[cfg(feature = "quake")]

@@ -9,6 +9,13 @@ pub(crate) fn decode(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
+/// Decodes UTF-8 text. Invalid bytes become U+FFFD. Never fails.
+// Task 3 removes this allow, when the GoldSrc status parser calls it.
+#[cfg_attr(feature = "goldsrc", allow(dead_code))]
+pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// Encodes text as single bytes (Latin-1).
 /// Returns `None` if a character is above U+00FF.
 pub(crate) fn encode(text: &str) -> Option<Vec<u8>> {
@@ -37,6 +44,11 @@ mod tests {
     #[test]
     fn decode_maps_each_byte_to_its_code_point() {
         assert_eq!(decode(b"J\xf6rg\x80"), "J\u{f6}rg\u{80}");
+    }
+
+    #[test]
+    fn decode_utf8_replaces_invalid_bytes() {
+        assert_eq!(decode_utf8(b"J\xc3\xb6rg \xff"), "J\u{f6}rg \u{fffd}");
     }
 
     #[test]
