@@ -104,8 +104,12 @@ impl Client {
     /// every later command returns `Error::Auth` without sending anything.
     /// The latch never clears. Make a new `Client` after the password is fixed.
     /// A GoldSrc server bans an address for good after five wrong passwords.
-    /// The latch makes gcon send a rejected password only once.
-    /// A ban, a missing privilege or a missing server password does not latch.
+    /// ReHLDS counts them per address and port, and gcon uses a new local port for
+    /// each exchange, so on ReHLDS gcon alone does not reach that limit.
+    /// Valve's closed build is unchecked and a NAT may keep one port, so the latch
+    /// still makes gcon send a rejected password only once.
+    /// A ban, a missing privilege, a missing server password or a stale challenge
+    /// (GoldSrc `Bad challenge.`) does not latch.
     /// The next command asks the server again.
     /// Output that looks like the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
@@ -113,6 +117,8 @@ impl Client {
     /// For GoldSrc it is a reply whose first datagram starts with the line
     /// `Bad rcon_password.`. Such a rejection counts even if the reply then
     /// times out or holds a broken datagram.
+    /// `Error::Protocol` means the server sent something unexpected, such as the
+    /// GoldSrc reject packet for a stale challenge. Nothing ran and nothing latches.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///

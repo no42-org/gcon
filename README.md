@@ -113,9 +113,13 @@ A Quake-family password must be printable ASCII without a space, `"`, `//` or `/
 A GoldSrc password cannot hold `"`, a line break or NUL.
 
 A GoldSrc server bans an address for good after 5 wrong passwords in 30 seconds.
-gcon sends a rejected password once and then latches.
+ReHLDS counts them per address and port.
+gcon uses a new local port for each exchange, so on ReHLDS gcon alone does not reach that limit.
+Valve's closed build is unchecked, and a NAT may keep one port.
+So gcon still sends a rejected password once and then latches.
 
 A GoldSrc server writes the RCON password to its own log.
+ReHLDS does so unless `sv_rcon_condebug` is 0, and it defaults to 1.
 
 A GoldSrc command costs two packets and status up to four.
 A GoldSrc status query has 2 seconds for all of them and is not repeated.

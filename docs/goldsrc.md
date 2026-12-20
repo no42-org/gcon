@@ -18,8 +18,8 @@ State `unverified` means no source was read. The client accepts every variant of
 
 Two facts differ from what one might expect:
 
-- A stale challenge is not answered with `Bad rcon_password.` and `Bad challenge.`.
-  The server sends a reject packet, `FF FF FF FF 39` + text + one NUL, and runs nothing.
+- A stale challenge gets two datagrams and runs nothing.
+  First the reject packet, `FF FF FF FF 39` + text + one NUL, then the print `Bad rcon_password.\nBad challenge.\n`.
 - An `rcon` datagram is dropped without a reply when it is 516 bytes or longer, not 512.
   The longest accepted datagram is 515 bytes.
 
@@ -42,11 +42,11 @@ Two facts differ from what one might expect:
 | wrong password | text `Bad rcon_password.\n` | `SV_Rcon` | source |
 | no server password | text `Bad rcon_password.\nNo password set for this server.\n` | `SV_Rcon` | source |
 | address not on the `rcon_adduser` list | text `Bad rcon_password.\nNo privilege.\n`, and the server bans the address | `SV_Rcon`, `SV_Rcon_Validate` | source |
-| stale or unknown challenge | `FF FF FF FF 39` + text + one NUL, nothing runs, no failure is counted | `SV_CheckChallenge`, `SV_RejectConnection` in `engine/sv_main.cpp` | source |
+| stale or unknown challenge | first `FF FF FF FF 39` + text + one NUL, then the print `Bad rcon_password.\nBad challenge.\n`, nothing runs, no failure is counted | `SV_CheckChallenge`, `SV_RejectConnection`, `SV_Rcon_Validate` and `SV_Rcon` in `engine/sv_main.cpp` | source |
 | banned address | `FF FF FF FF 6C` + `You have been banned from this server.\n` + one NUL, as the answer to every packet, the challenge request and A2S included | `SV_SendBan`, `SV_ReadPackets` in `engine/sv_main.cpp` | source |
-| ban rule | 5 wrong passwords within 30 s from one IP and port, `sv_rcon_minfailures` and `sv_rcon_minfailuretime`, the ban is `addip 0`, permanent until `removeip` or a restart, only a valid challenge with a wrong password counts | `SV_AddFailedRcon`, `SV_CheckRconFailure` in `engine/sv_main.cpp` | source |
+| ban rule | 5 wrong passwords within 30 s from one IP and port, `sv_rcon_minfailures` and `sv_rcon_minfailuretime`, the ban is `addip 0`, permanent until `removeip` or a restart, only a valid challenge with a wrong password counts | `SV_AddFailedRcon`, `SV_CheckRconFailure` in `engine/sv_main.cpp`, `NET_CompareAdr` in `engine/net_ws.cpp` compares the port | source |
 | rate limit | 180 packets per 60 s window per IP, `max_queries_sec 3` and `max_queries_window 60`, all connectionless packet kinds together, above it packets are dropped and nothing is banned | `CIPRateLimit::CheckIP` in `engine/ipratelimit.cpp`, called from `SV_ReadPackets` | source |
-| server log | the server writes every rcon line to its log, password included | `SV_Rcon`, `Log_Printf` | source |
+| server log | the server writes every rcon line to its log, password included, unless `sv_rcon_condebug` is 0 on ReHLDS, which defaults to 1 | `SV_Rcon`, `Log_Printf`, cvar `sv_rcon_condebug` | source |
 | text | player names are UTF-8, other console text is raw bytes, UTF-8 in practice | `engine/sv_main.cpp`, `engine/common.cpp` | source |
 | Valve anniversary build | all of the above | none | unverified |
 
@@ -79,6 +79,7 @@ These follow from the facts.
 |---|---|
 | A fresh challenge before every command, on the command's socket | the challenge binds the source IP, so a new socket works, and a command costs two packets |
 | A reject packet is `Error::Protocol` | with a fresh challenge it cannot happen in normal use, and nothing ran |
+| A rejected password latches the client, though gcon alone does not reach the ban rule on ReHLDS | gcon opens a new local port for each exchange and ReHLDS counts per port, but Valve's closed build was not checked and a NAT may keep one port |
 | One deadline for the whole command exchange, counted from the challenge request | a server that is loading a map answers neither packet |
 | Status is one exchange of up to four packets on one socket | info, then players, each possibly repeated with a challenge, ends 2 s after its first send, which leaves 500 ms for each of the four round trips, and a silent server is not asked again |
 | Pacing is 1500 ms for every GoldSrc game | back-to-back status calls then send at most 160 packets per 60 s, under the limit of 180, and commands send 80 |
@@ -100,10 +101,11 @@ A later datagram, a timeout or a protocol error does not change it.
 | `Bad rcon_password.\nBad challenge.\n` | `Error::Auth` | no |
 | `Bad rcon_password.\n` followed by any other text | `Error::Auth`, failing closed | yes |
 | exactly `You have been banned from this server.\n` | `Error::Auth` | no |
+| the reject packet `FF FF FF FF 39` | `Error::Protocol` | no |
 | anything else | `Ok(text)`, collected until 100 ms pass without a datagram | |
 
-The `Bad challenge.` text exists in `SV_Rcon`, but ReHLDS cannot reach that code.
-It is mapped because Valve's closed build was not checked.
+A stale challenge sends the reject packet first, so gcon returns `Error::Protocol`.
+If the print `Bad rcon_password.\nBad challenge.\n` arrives first, it decides and gives `Error::Auth` without a latch.
 The same words in a later datagram, or after other text in the first one, stay output.
 The cost: a command whose own output starts with the line `Bad rcon_password.` is read as a rejection and latches the client.
 
