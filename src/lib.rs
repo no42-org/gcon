@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+// Goes away once the client uses everything.
+#![allow(dead_code)]
+
 //! RCON client library for retro game servers.
 //!
 //! Each protocol family lives behind a Cargo feature.
@@ -10,3 +13,9 @@
 
 #[cfg(not(feature = "quake"))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
+
+mod error;
+mod text;
+
+pub use error::Error;
+pub use text::strip_colors;
