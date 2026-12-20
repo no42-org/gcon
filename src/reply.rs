@@ -7,7 +7,7 @@
 
 use crate::Error;
 use crate::net::Socket;
-use std::ops::ControlFlow;
+use crate::protocol::Reply;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
@@ -32,26 +32,32 @@ pub(crate) fn deadline_at(deadline: Duration) -> Instant {
         .unwrap_or(now + Duration::from_secs(30 * 365 * 24 * 3600))
 }
 
+/// How a command reply ended.
+pub(crate) enum Collected {
+    /// The joined text, after the quiet period.
+    Text(Vec<u8>),
+    /// A datagram ended the reply with this result.
+    Done(Reply),
+}
+
 /// Collects reply text until no datagram arrives for `QUIET`.
-/// `text_of` looks at each datagram. `Continue` gives its text, or `None` for a
-/// datagram that adds none yet. `Break` ends the reply at once with its value.
-/// An error from `text_of` ends the reply with that error.
+/// `read` takes each datagram and appends its text, if any, to the text so far.
+/// `Some(reply)` from `read` ends the reply at once with that result, and an
+/// error ends it with that error.
 /// `Error::Timeout` if nothing arrives by `by`, or datagrams keep arriving until `by`.
 /// `Error::Protocol` above 1 MiB.
-pub(crate) async fn collect<B>(
+pub(crate) async fn collect(
     socket: &Socket,
     by: Instant,
-    mut text_of: impl FnMut(Vec<u8>) -> Result<ControlFlow<B, Option<Vec<u8>>>, Error>,
-) -> Result<ControlFlow<B, Vec<u8>>, Error> {
+    mut read: impl FnMut(Vec<u8>, &mut Vec<u8>) -> Result<Option<Reply>, Error>,
+) -> Result<Collected, Error> {
     let mut bytes = Vec::new();
     let mut next_by = by;
     loop {
         match recv_by(socket, next_by).await? {
             Some(datagram) => {
-                match text_of(datagram)? {
-                    ControlFlow::Continue(Some(text)) => bytes.extend_from_slice(&text),
-                    ControlFlow::Continue(None) => {}
-                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                if let Some(reply) = read(datagram, &mut bytes)? {
+                    return Ok(Collected::Done(reply));
                 }
                 if bytes.len() > MAX_REPLY {
                     return Err(Error::Protocol);
@@ -61,7 +67,7 @@ pub(crate) async fn collect<B>(
             // `next_by` is below `by` only after a datagram, so this is the
             // quiet period ending the reply. At `by` the reply is still
             // running, or never began.
-            None if next_by < by => return Ok(ControlFlow::Continue(bytes)),
+            None if next_by < by => return Ok(Collected::Text(bytes)),
             None => return Err(Error::Timeout),
         }
     }

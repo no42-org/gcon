@@ -10,11 +10,9 @@ pub(crate) mod status;
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
 use crate::quake::dialect::{Dialect, Quoting};
-use crate::reply::{self, recv_by};
+use crate::reply::{self, Collected, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
-use std::convert::Infallible;
-use std::ops::ControlFlow;
 use std::time::Duration;
 
 /// The command and password as the game's bytes, or why they cannot be sent.
@@ -88,13 +86,16 @@ pub(crate) async fn command(
     socket
         .send(&packet::command(d, &request.password, &request.command))
         .await?;
-    let ControlFlow::Continue(bytes) =
-        reply::collect::<Infallible>(&socket, reply::deadline_at(deadline), |datagram| {
-            let payload = packet::payload(d.reply_header, &datagram)?;
-            Ok(ControlFlow::Continue(Some(payload.to_vec())))
-        })
-        .await?;
-    Ok(classify(d, text::decode(&bytes)))
+    let by = reply::deadline_at(deadline);
+    let collected = reply::collect(&socket, by, |datagram, so_far| {
+        so_far.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
+        Ok(None)
+    })
+    .await?;
+    Ok(match collected {
+        Collected::Text(bytes) => classify(d, text::decode(&bytes)),
+        Collected::Done(reply) => reply,
+    })
 }
 
 /// The reply text, with the two fixed password rejections told apart.

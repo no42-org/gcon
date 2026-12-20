@@ -10,12 +10,11 @@ use crate::Error;
 use crate::a2s::{self, Answer, Challenge};
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
-use crate::reply;
+use crate::reply::{self, Collected};
 use crate::status::Status;
 use crate::text::decode_utf8;
 use packet::Datagram;
 use split::Reassembler;
-use std::ops::ControlFlow;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -86,27 +85,28 @@ pub(crate) async fn command(
         .await?;
     let mut split = Reassembler::default();
     let mut first = true;
-    let collected = reply::collect(&socket, by, |datagram| {
+    let collected = reply::collect(&socket, by, |datagram, so_far| {
         let Some(whole) = split.push(datagram)? else {
-            return Ok(ControlFlow::Continue(None));
+            return Ok(None);
         };
         let text = match packet::parse(&whole)? {
             Datagram::Print(text) => text,
             // A duplicated challenge reply adds no text.
-            Datagram::Challenge(_) => return Ok(ControlFlow::Continue(None)),
+            Datagram::Challenge(_) => return Ok(None),
             Datagram::Reject => return Err(Error::Protocol),
         };
         if std::mem::take(&mut first) {
             if let Some(stated) = rejection(text) {
-                return Ok(ControlFlow::Break(stated));
+                return Ok(Some(stated));
             }
         }
-        Ok(ControlFlow::Continue(Some(text.to_vec())))
+        so_far.extend_from_slice(text);
+        Ok(None)
     })
     .await?;
     Ok(match collected {
-        ControlFlow::Break(rejection) => rejection,
-        ControlFlow::Continue(bytes) => Reply::Text(decode_utf8(&bytes)),
+        Collected::Done(rejection) => rejection,
+        Collected::Text(bytes) => Reply::Text(decode_utf8(&bytes)),
     })
 }
 
