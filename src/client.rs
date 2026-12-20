@@ -6,9 +6,8 @@
 //! The public client: ordering, pacing, deadlines and the password latch.
 
 use crate::net::{Network, Socket};
-use crate::quake::dialect::{Dialect, Quoting};
-use crate::quake::{self, Reply, packet};
-use crate::{Error, Game, Status, text};
+use crate::protocol::{Protocol, Reply};
+use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
 use std::net::Ipv6Addr;
@@ -112,31 +111,27 @@ impl Client {
     /// Once sent, the exchange runs to its end even if the future is dropped.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
         let (host, port) = self.target()?;
-        let dialect = self.dialect();
-        let command = encode_command(command)?;
-        let password = encode_password(dialect, &self.server.password)?;
-        if !packet::command_fits(dialect, &password, &command) {
-            return Err(Error::Invalid("command too long"));
-        }
+        let protocol = self.protocol();
+        let request = protocol.request(&self.server.password, command)?;
         self.check_latch()?;
 
         let deadline = self.timeout;
         let latched = self.latched.clone();
         let exchange = move |socket| async move {
-            let reply = quake::command(socket, dialect, &password, &command, deadline).await?;
+            let reply = protocol.command(socket, request, deadline).await?;
             match reply {
                 Reply::Text(text) => Ok(text),
                 Reply::BadPassword => {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
-                Reply::NoPassword => Err(Error::Auth),
+                Reply::Refused => Err(Error::Auth),
             }
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
         self.send_in_turn(host, port, || self.check_latch(), exchange)
             .await?
-            .1
+            .result
     }
 
     /// Server name, map, player limit and players, from the game's public query.
@@ -187,14 +182,14 @@ impl Client {
     /// Only `Timeout` is retried.
     async fn query_status(&self) -> Result<Status, Error> {
         let (host, port) = self.target()?;
-        let dialect = self.dialect();
+        let protocol = self.protocol();
         let pacing = self.server.game.profile().pacing;
         let mut first_send = None;
         loop {
-            let exchange = |socket| quake::status(socket, dialect, STATUS_WAIT);
-            let (sent_at, result) = self.send_in_turn(host, port, || Ok(()), exchange).await?;
-            let first_send = *first_send.get_or_insert(sent_at);
-            let next_ends = sent_at + pacing + STATUS_WAIT;
+            let exchange = |socket| protocol.status(socket, STATUS_WAIT);
+            let Sent { at, result } = self.send_in_turn(host, port, || Ok(()), exchange).await?;
+            let first_send = *first_send.get_or_insert(at);
+            let next_ends = at + pacing + STATUS_WAIT;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
                 return result;
             }
@@ -208,20 +203,7 @@ impl Client {
     /// That covers Quake 2 and QuakeWorld. Elite Force, Soldier of Fortune 2 and
     /// Medal of Honor get the same rule, because their quoting is unverified.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
-        // Quake 2 splits at every byte up to the space, so only printable ASCII
-        // stays one argument there. A control character or NUL breaks every engine.
-        let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
-        // Outside quotes the engines read `//` and `/*` as the start of a comment.
-        let comment = value.contains("//") || value.contains("/*");
-        match self.dialect().quoting {
-            Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
-                Ok(format!("\"{value}\""))
-            }
-            Quoting::Lost if !value.is_empty() && !comment && value.chars().all(unquoted) => {
-                Ok(value.to_string())
-            }
-            _ => Err(Error::Invalid("value cannot be quoted for this game")),
-        }
+        self.protocol().quote(value)
     }
 
     /// Lines the server pushes on its own. Quake-family servers push nothing, so `next` never returns.
@@ -229,8 +211,8 @@ impl Client {
         Events { _private: () }
     }
 
-    fn dialect(&self) -> &'static Dialect {
-        self.server.game.profile().dialect
+    fn protocol(&self) -> Protocol {
+        self.server.game.profile().protocol
     }
 
     /// The host and port to send to, or `Invalid` for a malformed address.
@@ -269,7 +251,7 @@ impl Client {
         port: u16,
         admit: impl FnOnce() -> Result<(), Error>,
         exchange: impl FnOnce(Socket) -> F,
-    ) -> Result<(Instant, Result<T, Error>), Error>
+    ) -> Result<Sent<T>, Error>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, Error>> + Send + 'static,
@@ -288,7 +270,12 @@ impl Client {
         *turn = Some(sent_at);
         let socket = match opened {
             Ok(socket) => socket,
-            Err(err) => return Ok((sent_at, Err(err))),
+            Err(err) => {
+                return Ok(Sent {
+                    at: sent_at,
+                    result: Err(err),
+                });
+            }
         };
         let exchange = exchange(socket);
         let task = tokio::spawn(async move {
@@ -297,8 +284,18 @@ impl Client {
             result
         });
         // A panic in the exchange is a bug in reply handling, not the caller's.
-        Ok((sent_at, task.await.unwrap_or(Err(Error::Protocol))))
+        Ok(Sent {
+            at: sent_at,
+            result: task.await.unwrap_or(Err(Error::Protocol)),
+        })
     }
+}
+
+/// What `send_in_turn` returns once an exchange ran.
+struct Sent<T> {
+    /// The time of the send, or of the failed open.
+    at: Instant,
+    result: Result<T, Error>,
 }
 
 impl fmt::Debug for Client {
@@ -308,34 +305,6 @@ impl fmt::Debug for Client {
             .field("address", &self.server.address)
             .finish()
     }
-}
-
-/// The command as the game's bytes, or why it cannot be sent.
-/// A line break ends the request line and a NUL truncates it, so control characters are refused.
-fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
-    if command.contains(char::is_control) {
-        return Err(Error::Invalid("command holds a control character"));
-    }
-    text::encode(command).ok_or(Error::Invalid(
-        "command holds a character the game cannot take",
-    ))
-}
-
-/// The password as the game's bytes. `Auth` if it is empty.
-/// Only a password the server reads back unchanged is sent, because a changed one
-/// would be rejected and latch the client. The server splits its arguments at
-/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
-/// 127 into `.` while reading the packet, and `%` where the dialect says so.
-fn encode_password(dialect: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
-    if password.is_empty() {
-        return Err(Error::Auth);
-    }
-    let kept =
-        |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && dialect.rewrites_percent);
-    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
-        return Err(Error::Invalid("password cannot be sent to this game"));
-    }
-    Ok(password.as_bytes().to_vec())
 }
 
 /// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
@@ -390,7 +359,7 @@ pub enum Event {
     Line(String),
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quake"))]
 mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, Request, fake};

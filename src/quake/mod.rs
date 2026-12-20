@@ -8,7 +8,8 @@ pub(crate) mod packet;
 pub(crate) mod status;
 
 use crate::net::Socket;
-use crate::quake::dialect::Dialect;
+use crate::protocol::{Reply, Request};
+use crate::quake::dialect::{Dialect, Quoting};
 use crate::status::Status;
 use crate::{Error, text};
 use std::time::Duration;
@@ -19,11 +20,61 @@ pub(crate) const QUIET: Duration = Duration::from_millis(100);
 /// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
 const MAX_REPLY: usize = 1 << 20;
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum Reply {
-    Text(String),
-    BadPassword,
-    NoPassword,
+/// The command and password as the game's bytes, or why they cannot be sent.
+/// Checks the command, then the password, then the datagram length.
+pub(crate) fn request(d: &Dialect, password: &str, command: &str) -> Result<Request, Error> {
+    let command = encode_command(command)?;
+    let password = encode_password(d, password)?;
+    if !packet::command_fits(d, &password, &command) {
+        return Err(Error::Invalid("command too long"));
+    }
+    Ok(Request { password, command })
+}
+
+/// The command as the game's bytes, or why it cannot be sent.
+/// A line break ends the request line and a NUL truncates it, so control characters are refused.
+fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
+    if command.contains(char::is_control) {
+        return Err(Error::Invalid("command holds a control character"));
+    }
+    text::encode(command).ok_or(Error::Invalid(
+        "command holds a character the game cannot take",
+    ))
+}
+
+/// The password as the game's bytes. `Auth` if it is empty.
+/// Only a password the server reads back unchanged is sent, because a changed one
+/// would be rejected and latch the client. The server splits its arguments at
+/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
+/// 127 into `.` while reading the packet, and `%` where the dialect says so.
+fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
+    if password.is_empty() {
+        return Err(Error::Auth);
+    }
+    let kept = |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && d.rewrites_percent);
+    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
+        return Err(Error::Invalid("password cannot be sent to this game"));
+    }
+    Ok(password.as_bytes().to_vec())
+}
+
+/// Quotes `value` as one console argument. Games that drop quotes get the value
+/// unchanged, so a value that would split or change the command is `Error::Invalid`.
+pub(crate) fn quote(d: &Dialect, value: &str) -> Result<String, Error> {
+    // Quake 2 splits at every byte up to the space, so only printable ASCII
+    // stays one argument there. A control character or NUL breaks every engine.
+    let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
+    // Outside quotes the engines read `//` and `/*` as the start of a comment.
+    let comment = value.contains("//") || value.contains("/*");
+    match d.quoting {
+        Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
+            Ok(format!("\"{value}\""))
+        }
+        Quoting::Lost if !value.is_empty() && !comment && value.chars().all(unquoted) => {
+            Ok(value.to_string())
+        }
+        _ => Err(Error::Invalid("value cannot be quoted for this game")),
+    }
 }
 
 /// The next datagram, or `None` if none arrives before `at`.
@@ -79,7 +130,7 @@ fn classify(d: &Dialect, text: String) -> Reply {
     if text == d.bad_password {
         Reply::BadPassword
     } else if d.no_password == Some(text.as_str()) {
-        Reply::NoPassword
+        Reply::Refused
     } else {
         Reply::Text(text)
     }
@@ -237,7 +288,7 @@ mod tests {
     async fn no_password() {
         assert_eq!(
             single(&QUAKE3, &print("No rconpassword set on the server.\n")).await,
-            Ok(Reply::NoPassword)
+            Ok(Reply::Refused)
         );
     }
 

@@ -12,6 +12,7 @@ mod client;
 mod error;
 mod game;
 mod net;
+mod protocol;
 #[cfg(feature = "quake")]
 mod quake;
 mod status;
