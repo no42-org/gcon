@@ -251,10 +251,12 @@ impl Session {
             }
         };
 
+        // The reply is complete once the marker is answered, and the command ran.
+        // Anything but the tail, an error included, costs only the connection.
         let tail_arrived = marker_answer == MARKER_TAIL
             || matches!(
-                self.next((Instant::now() + QUIET).min(by)).await?,
-                Next::Packet(Packet { kind: RESPONSE, id, body }) if id == m && body == MARKER_TAIL
+                self.next((Instant::now() + QUIET).min(by)).await,
+                Ok(Next::Packet(Packet { kind: RESPONSE, id, body })) if id == m && body == MARKER_TAIL
             );
         self.in_step = tail_arrived && self.decoder.is_empty();
         Ok(text)
@@ -884,6 +886,39 @@ mod tests {
         assert_eq!(reply, text("x"));
         assert_eq!(Instant::now() - mirrored, ms(100));
         late.await.unwrap();
+        assert!(session.into_kept().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_tail_keeps_the_session() {
+        // The command id is the one below the marker id.
+        for (name, kind, id_offset, body) in [
+            ("tail under the command id", RESPONSE, -1, MARKER_TAIL),
+            ("tail under an unknown id", RESPONSE, 7, MARKER_TAIL),
+            ("output under the command id", RESPONSE, -1, &b"late"[..]),
+            ("auth response", AUTH_RESPONSE, 0, MARKER_TAIL),
+        ] {
+            let (task, connection, m, _) = up_to_the_mirror().await;
+            connection.send(&encode(m + id_offset, kind, body));
+            let (reply, session) = task.await.unwrap();
+            assert_eq!(reply, text("x"), "{name}");
+            assert!(session.into_kept().is_none(), "{name}");
+        }
+
+        let (task, connection, _, _) = up_to_the_mirror().await;
+        connection.close();
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, text("x"), "close");
+        assert!(session.into_kept().is_none(), "close");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_tail_keeps_the_reply() {
+        let (task, connection, _, _) = up_to_the_mirror().await;
+        // Size 9 is below the smallest packet, so the decoder cannot go on.
+        connection.send(&9i32.to_le_bytes());
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, text("x"));
         assert!(session.into_kept().is_none());
     }
 
