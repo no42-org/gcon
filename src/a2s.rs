@@ -250,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_datagrams_give_ok_or_protocol() {
+    fn hostile_datagrams_are_protocol_errors() {
         for bad in [
             &b""[..],
             b"\xff\xff\xff\xff",
