@@ -3,7 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-#![doc = include_str!("../README.md")]
+// The README example uses a Quake game.
+#![cfg_attr(feature = "quake", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "quake"),
+    doc = "RCON client library for retro game servers."
+)]
 
 #[cfg(not(any(feature = "quake", feature = "goldsrc")))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");

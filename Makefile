@@ -12,8 +12,10 @@ test:
 check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
-	cargo check --no-default-features --features quake
-	cargo check --no-default-features --features goldsrc
+	cargo clippy --no-default-features --features quake --all-targets -- -D warnings
+	cargo test --no-default-features --features quake
+	cargo clippy --no-default-features --features goldsrc --all-targets -- -D warnings
+	cargo test --no-default-features --features goldsrc
 	cargo test
 
 # The crate builds on its declared rust-version.

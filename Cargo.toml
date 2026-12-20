@@ -17,16 +17,22 @@ tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
-# Scripted servers on real UDP sockets. The GoldSrc tests in it also need `goldsrc`.
+# Scripted Quake servers on real UDP sockets.
 [[test]]
 name = "loopback"
 required-features = ["quake"]
+
+# Scripted GoldSrc servers on real UDP sockets.
+[[test]]
+name = "goldsrc_loopback"
+required-features = ["goldsrc"]
 
 # A real OpenArena server.
 [[test]]
 name = "openarena"
 required-features = ["quake"]
 
+# A real HLDS server.
 [[test]]
 name = "hlds"
 required-features = ["goldsrc"]
