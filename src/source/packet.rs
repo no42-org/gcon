@@ -50,6 +50,11 @@ impl Decoder {
         self.buffer.extend_from_slice(bytes);
     }
 
+    /// Whether no pushed bytes are left over, not even part of a packet.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
+
     /// The next whole packet, or `None` until more bytes come.
     /// `Error::Protocol` for a size below 10 or above 1 MiB + 10, or a packet
     /// that does not end in two NUL bytes. Checked as soon as the size is known.
