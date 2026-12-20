@@ -99,6 +99,7 @@ They describe the client as built.
 | The password is 1 to 1010 bytes without NUL. An empty password is `Error::Auth`. The command is 1 to 510 bytes without a control character. All of it is checked before anything is sent. | 1010 bytes keep the whole packet at 1024, whichever length the server measures. An empty command is refused, because Source 1's answer to it is not known |
 | Ids count up from 1 per connection and wrap to 1. They are read as signed. | `-1` must read as the rejection |
 | A packet whose `size` field is below 10 or above 1 MiB + 10 is `Error::Protocol`. So is a reply above 1 MiB. | CS2 sends long replies as one packet |
+| While it waits for the auth response, the client skips every response value, whatever its id and body. Only an auth response decides. | Source 1 sends one before the verdict, and its id on a failed auth is in no capture. A strict check could turn a rejection into `Error::Protocol`, which does not latch, so the wrong password would be sent again. A skipped packet never becomes output and never authenticates |
 | Unexpected packets fail closed. In a command exchange, a packet with an unknown id or type, or an auth response, is `Error::Protocol` and drops the connection. | a stray packet must not become output |
 | Commands are paced 100 ms apart. Status queries wait 1500 ms after the previous send. | RCON has no documented command limit. Back-to-back status queries of 4 packets stay under 3 per second |
 | Status is one A2S exchange of up to four packets, with 2 seconds and one attempt | as for GoldSrc |

@@ -178,6 +178,10 @@ impl Session {
         loop {
             match self.next(by).await? {
                 // Source 1 sends an empty response value before the verdict. CS2 does not.
+                // Its id on a failed auth is in no capture, so any response value is
+                // skipped. A strict check could turn a rejection into `Error::Protocol`,
+                // which does not latch, and the wrong password would be sent again.
+                // A skipped packet never becomes output and never authenticates.
                 Next::Packet(Packet { kind: RESPONSE, .. }) => {}
                 Next::Packet(Packet {
                     kind: AUTH_RESPONSE,
@@ -625,6 +629,19 @@ mod tests {
         let mut connection = server.connection().await;
         let auth = packet(&mut connection).await;
         connection.send(&encode(auth.id, RESPONSE, b""));
+        connection.send(&encode(-1, AUTH_RESPONSE, b""));
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, Ok(Reply::BadPassword));
+        assert!(connection.try_received().is_none(), "no command sent");
+        assert!(session.into_kept().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_value_with_a_foreign_id_does_not_hide_the_rejection() {
+        let (task, mut server) = run(5000);
+        let mut connection = server.connection().await;
+        let auth = packet(&mut connection).await;
+        connection.send(&encode(auth.id + 7, RESPONSE, b""));
         connection.send(&encode(-1, AUTH_RESPONSE, b""));
         let (reply, session) = task.await.unwrap();
         assert_eq!(reply, Ok(Reply::BadPassword));
