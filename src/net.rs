@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Ronny Trommer <ronny@no42.org>
+ * SPDX-License-Identifier: MIT
+ */
+
 //! The one place where the crate touches the network.
 //!
 //! Every exchange with a server uses its own [`Socket`] on a fresh local port.
@@ -51,6 +56,7 @@ pub(crate) enum Socket {
 }
 
 impl Socket {
+    /// Sends one datagram to the server this socket is connected to.
     pub(crate) async fn send(&self, datagram: &[u8]) -> Result<(), Error> {
         match self {
             Socket::Udp(socket) => {
