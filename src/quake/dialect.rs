@@ -37,8 +37,8 @@ pub(crate) struct Dialect {
     pub bad_password: &'static str,
     /// The whole reply text when the server has no password set, if it says so.
     pub no_password: Option<&'static str>,
-    /// Bytes.
-    pub max_command_len: usize,
+    /// The longest request line `rcon <password> <command>` the server reads whole, in bytes.
+    pub max_line_len: usize,
     pub quoting: Quoting,
 }
 
@@ -53,7 +53,7 @@ pub(crate) static QUAKE3: Dialect = Dialect {
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rconpassword.\n",
     no_password: Some("No rconpassword set on the server.\n"),
-    max_command_len: 1023,
+    max_line_len: 1023,
     quoting: Quoting::Kept,
 };
 
@@ -81,7 +81,7 @@ pub(crate) static QUAKE2: Dialect = Dialect {
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rcon_password.\n",
     no_password: None,
-    max_command_len: 1023,
+    max_line_len: 1023,
     quoting: Quoting::Lost,
 };
 

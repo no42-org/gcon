@@ -11,6 +11,12 @@ pub(crate) fn command(d: &Dialect, password: &[u8], command: &[u8]) -> Vec<u8> {
     [d.oob, b"rcon ", password, b" ", command].concat()
 }
 
+/// Whether the line `rcon <password> <command>` fits the server's line buffer.
+/// The server cuts a longer line, so the command would run truncated.
+pub(crate) fn command_fits(d: &Dialect, password: &[u8], command: &[u8]) -> bool {
+    b"rcon ".len() + password.len() + 1 + command.len() <= d.max_line_len
+}
+
 /// The datagram that asks the server for its status.
 pub(crate) fn status(d: &Dialect) -> Vec<u8> {
     [d.oob, d.status_request.as_bytes()].concat()

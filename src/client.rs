@@ -7,7 +7,7 @@
 
 use crate::net::{Network, Socket};
 use crate::quake::dialect::{Dialect, Quoting};
-use crate::quake::{self, Reply};
+use crate::quake::{self, Reply, packet};
 use crate::{Error, Game, Status, text};
 use std::fmt;
 use std::future::Future;
@@ -105,8 +105,11 @@ impl Client {
     pub async fn command(&self, command: &str) -> Result<String, Error> {
         let (host, port) = self.target()?;
         let dialect = self.dialect();
-        let command = encode_command(dialect, command)?;
+        let command = encode_command(command)?;
         let password = encode_password(&self.server.password)?;
+        if !packet::command_fits(dialect, &password, &command) {
+            return Err(Error::Invalid("command too long"));
+        }
         self.check_latch()?;
 
         let deadline = self.timeout;
@@ -201,10 +204,16 @@ impl Client {
     /// Games that drop quotes get the value unchanged, so a value that would split
     /// or change the command there is refused with `Error::Invalid`.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
-        let splits = |c: char| c.is_whitespace() || matches!(c, '"' | ';' | '$');
+        // Quake 2 splits at every byte up to the space, so only printable ASCII
+        // stays one argument there. A control character or NUL breaks every engine.
+        let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
         match self.dialect().quoting {
-            Quoting::Kept if !value.contains(['"', '\n', '\r']) => Ok(format!("\"{value}\"")),
-            Quoting::Lost if !value.is_empty() && !value.contains(splits) => Ok(value.to_string()),
+            Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
+                Ok(format!("\"{value}\""))
+            }
+            Quoting::Lost if !value.is_empty() && value.chars().all(unquoted) => {
+                Ok(value.to_string())
+            }
             _ => Err(Error::Invalid("value cannot be quoted for this game")),
         }
     }
@@ -289,30 +298,31 @@ impl fmt::Debug for Client {
 }
 
 /// The command as the game's bytes, or why it cannot be sent.
-fn encode_command(dialect: &Dialect, command: &str) -> Result<Vec<u8>, Error> {
-    if command.contains(['\n', '\r']) {
-        return Err(Error::Invalid("command holds a line break"));
+/// A line break ends the request line and a NUL truncates it, so control characters are refused.
+fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
+    if command.contains(char::is_control) {
+        return Err(Error::Invalid("command holds a control character"));
     }
-    let bytes = text::encode(command).ok_or(Error::Invalid(
+    text::encode(command).ok_or(Error::Invalid(
         "command holds a character the game cannot take",
-    ))?;
-    if bytes.len() > dialect.max_command_len {
-        return Err(Error::Invalid("command too long"));
-    }
-    Ok(bytes)
+    ))
 }
 
 /// The password as the game's bytes. `Auth` if it is empty.
-/// The server splits its arguments at whitespace and quotes, so those cannot be sent.
+/// Only printable ASCII without `"` and `%` is sent. The server splits its arguments
+/// at whitespace and quotes, and ioquake3 turns `%` and bytes above 127 into `.`
+/// while reading the packet, so such a password would be rejected and latch the client.
 fn encode_password(password: &str) -> Result<Vec<u8>, Error> {
-    const UNSENDABLE: Error = Error::Invalid("password cannot be sent to this game");
     if password.is_empty() {
         return Err(Error::Auth);
     }
-    if password.contains(|c: char| c.is_whitespace() || c == '"') {
-        return Err(UNSENDABLE);
+    if !password
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '%'))
+    {
+        return Err(Error::Invalid("password cannot be sent to this game"));
     }
-    text::encode(password).ok_or(UNSENDABLE)
+    Ok(password.as_bytes().to_vec())
 }
 
 /// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
@@ -660,10 +670,26 @@ mod tests {
         assert!(!client.latched.load(Ordering::Relaxed));
     }
 
+    /// The longest command that fits the 1023-byte line `rcon secret <command>`.
+    fn longest_command() -> String {
+        "x".repeat(1023 - "rcon secret ".len())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn invalid_input_sends_nothing() {
         let (client, mut server) = client(Game::Quake3);
-        for command in ["a\nb", "a\rb", &"x".repeat(1024), "caf\u{e9} \u{20ac}"] {
+        let too_long = longest_command() + "x";
+        for command in [
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "a\u{1}b",
+            "a\tb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            &too_long,
+            "caf\u{e9} \u{20ac}",
+        ] {
             assert!(
                 matches!(client.command(command).await, Err(Error::Invalid(_))),
                 "{command:?}"
@@ -674,6 +700,10 @@ mod tests {
             ("10.0.0.5", "lan party"),
             ("10.0.0.5", "a\"b"),
             ("10.0.0.5", "\u{20ac}"),
+            ("10.0.0.5", "a\0b"),
+            ("10.0.0.5", "a\u{1}b"),
+            ("10.0.0.5", "a%b"),
+            ("10.0.0.5", "J\u{f6}rg"),
             ("10.0.0.5:2796O", "secret"),
         ] {
             let (client, mut server) = client_with(Game::Quake3, address, password);
@@ -686,9 +716,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn command_of_1023_bytes_is_sent() {
+    async fn longest_command_is_sent() {
         let (client, mut server) = client(Game::Quake3);
-        let command = "x".repeat(1023);
+        let command = longest_command();
         let (result, request) = answered(&client, &mut server, &command, &print("")).await;
         assert_eq!(result, Ok("".into()));
         assert_eq!(request.bytes, rcon(&command));
@@ -914,12 +944,28 @@ mod tests {
         assert_eq!(q3.quote("Sarge"), Ok("\"Sarge\"".into()));
         assert_eq!(q3.quote("a b; quit"), Ok("\"a b; quit\"".into()));
         assert_eq!(q3.quote(""), Ok("\"\"".into()));
-        assert!(matches!(q3.quote("a\"b"), Err(Error::Invalid(_))));
-        assert!(matches!(q3.quote("a\nb"), Err(Error::Invalid(_))));
+        assert_eq!(q3.quote("J\u{f6}rg"), Ok("\"J\u{f6}rg\"".into()));
+        for bad in [
+            "a\"b", "a\nb", "a\rb", "a\0b", "a\u{1}b", "a\tb", "a\u{7f}b",
+        ] {
+            assert!(matches!(q3.quote(bad), Err(Error::Invalid(_))), "{bad:?}");
+        }
         let q2 = Client::new(Game::Quake2, "h", "p");
         assert_eq!(q2.quote("Sarge"), Ok("Sarge".into()));
-        for bad in ["", "a b", "a\"b", "a;b", "$rcon_password"] {
-            assert!(matches!(q2.quote(bad), Err(Error::Invalid(_))), "{bad}");
+        assert_eq!(q2.quote("!~^1x"), Ok("!~^1x".into()));
+        for bad in [
+            "",
+            "a b",
+            "a\"b",
+            "a;b",
+            "$rcon_password",
+            "a\u{1}b",
+            "a\0b",
+            "a\u{7f}b",
+            "J\u{f6}rg",
+            "a\u{a0}b",
+        ] {
+            assert!(matches!(q2.quote(bad), Err(Error::Invalid(_))), "{bad:?}");
         }
     }
 }
