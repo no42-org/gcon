@@ -3,8 +3,8 @@
 RCON client library for retro game servers, written in Rust.
 It sends console commands and reads server status over UDP.
 
-Only Quake-family games are supported in this version.
-GoldSrc, Source and BattlEye are planned.
+The Quake family and the GoldSrc family are supported in this version.
+Source and BattlEye are planned.
 
 ## Run a command and read the status
 
@@ -42,6 +42,12 @@ Without a port, **`Client::new`** uses the game's default port.
 | Jedi Academy | `Game::JediAcademy` | source-checked |
 | Quake 2 | `Game::Quake2` | source-checked |
 | QuakeWorld | `Game::QuakeWorld` | source-checked |
+| Half-Life | `Game::HalfLife` | source-checked |
+| Counter-Strike 1.6 | `Game::CounterStrike16` | source-checked |
+| Condition Zero | `Game::ConditionZero` | source-checked |
+| Day of Defeat | `Game::DayOfDefeat` | source-checked |
+| Team Fortress Classic | `Game::TeamFortressClassic` | source-checked |
+| Other GoldSrc games | `Game::OtherGoldSrc` | source-checked |
 | Jedi Outcast | `Game::JediOutcast` | untested |
 | Urban Terror | `Game::UrbanTerror` | untested |
 | Tremulous | `Game::Tremulous` | untested |
@@ -60,7 +66,7 @@ States:
   The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
 - **untested**: the values are assumed.
 
-`docs/quake-dialects.md` lists every value and where it came from.
+`docs/quake-dialects.md` and `docs/goldsrc.md` list every value and where it came from.
 The verified server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
 
 ## What to know
@@ -100,6 +106,19 @@ gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
 A password must be printable ASCII without a space, `"`, `//` or `/*`.
 
+A GoldSrc server bans an address for good after 5 wrong passwords in 30 seconds.
+gcon sends a rejected password once and then latches.
+
+A GoldSrc server writes the RCON password to its own log.
+
+A GoldSrc command costs two packets and status up to four.
+The server drops packets above 180 per minute per address, so the gap is 1500 ms.
+Two programs on one address share that budget.
+
+`//` outside quotes cuts a GoldSrc command too.
+Output of an alias or `exec` does not come back.
+GoldSrc status has no ping and no variables.
+
 A command's output ends after 100 ms without a datagram.
 Output that pauses for longer is cut, and the call still returns it as complete.
 
@@ -126,3 +145,12 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 The server drops requests above a burst of 10 and then one per second per address.
 The integration tests run one at a time to stay under that limit.
+
+Run the tests against a GoldSrc server that you start yourself.
+Set `GCON_HLDS_ADDRESS` to its address and `GCON_HLDS_PASSWORD` to its RCON password:
+
+```sh
+GCON_HLDS_ADDRESS=192.168.1.20:27015 GCON_HLDS_PASSWORD=secret make hlds
+```
+
+The tests never send a wrong password, because a real server counts it toward a ban.
