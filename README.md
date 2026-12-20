@@ -176,6 +176,7 @@ A name with a double quote cannot be quoted.
 Use the player's `#userid`.
 
 Compressed A2S replies of very old servers are not supported.
+Split status replies of old Counter-Strike: Source servers with protocol 7 are not supported.
 A server that hides its players, such as CS:GO with `host_players_show 0`, gives a status with an empty player list after 2 seconds.
 
 ## Develop

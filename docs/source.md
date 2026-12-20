@@ -1,7 +1,8 @@
 # Source family
 
 Counter-Strike: Source, Day of Defeat: Source, Team Fortress 2, Half-Life 2: Deathmatch, Garry's Mod, Left 4 Dead 2, Counter-Strike: Global Offensive, Counter-Strike 2 and other games on the Source engine (SRCDS).
-RCON runs over TCP. Status runs over A2S on UDP.
+RCON runs over TCP.
+Status runs over A2S on UDP.
 The facts were researched on 2026-12-20.
 Each fact has a label that says where it comes from:
 
@@ -75,7 +76,7 @@ Status uses A2S on UDP 27015, as for GoldSrc.
 | Requests and replies | Info `T`, players `U`, challenge `A`, replies `I` and `D`. Since December 2020 any request may get a challenge. | wiki, valve | [Server queries](https://developer.valvesoftware.com/wiki/Server_queries), [Valve's Steam forum post, Dec 2020](https://steamcommunity.com/discussions/forum/14/2974028351344359625/) |
 | Banned address | Queries are answered with `FF FF FF FF 6C` + `Banned by server`. | capture | [HLstatsX #211](https://github.com/NiDE-gg/hlstatsx-community-edition/issues/211) |
 | CS:GO players | With `host_players_show 1`, the default, the reply holds one made-up entry: name `Max Players`, score equal to the player limit. With `host_players_show 0` the players query gets no answer. SourceTV does not answer it either. | valve, capture | [CS:GO cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Global_Offensive_console_commands_and_variables), [steam-condenser #275](https://github.com/koraktor/steam-condenser/issues/275), [Server queries](https://developer.valvesoftware.com/wiki/Server_queries) |
-| Split packet | `FE FF FF FF`, id i32 (top bit: compressed), total u8, number u8 from 0, size i16, then the fragment. Joined, the fragments form a normal datagram. Some servers leave out its leading `FF FF FF FF`. | wiki, code | [Server queries](https://developer.valvesoftware.com/wiki/Server_queries), python-a2s `a2s_sync.py` |
+| Split packet | `FE FF FF FF`, id i32 (top bit: compressed), total u8, number u8 from 0, size i16, then the fragment. Joined, the fragments form a normal datagram. Some servers leave out its leading `FF FF FF FF`. Old Counter-Strike: Source (app 240) with protocol 7, and the apps 215, 17550 and 17700, send no `size` field, so gcon does not support their split replies. | wiki, code | [Server queries](https://developer.valvesoftware.com/wiki/Server_queries), python-a2s `a2s_sync.py` |
 | Compression | bzip2, on engines from about 2006. TF2 was seen setting the bit on plain fragments. | wiki, capture | [Server queries](https://developer.valvesoftware.com/wiki/Server_queries), [python-valve #55](https://github.com/serverstf/python-valve/issues/55) |
 | Rate limit | 3 queries per second per IP, averaged over 30 s (`sv_max_queries_sec`, `sv_max_queries_window`). CS:GO allows 10. | valve | [CS:S cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Source_console_commands_and_variables), [CS:GO cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Global_Offensive_console_commands_and_variables) |
 
