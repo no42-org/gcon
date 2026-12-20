@@ -118,6 +118,7 @@ gcon sends a rejected password once and then latches.
 A GoldSrc server writes the RCON password to its own log.
 
 A GoldSrc command costs two packets and status up to four.
+A GoldSrc status query has 2 seconds for all of them and is not repeated.
 The server drops packets above 180 per minute per address, so the gap is 1500 ms.
 Two programs on one address share that budget.
 

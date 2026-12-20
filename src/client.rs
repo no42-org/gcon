@@ -18,8 +18,6 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long one status attempt waits for the reply, from its send.
-const STATUS_WAIT: Duration = Duration::from_millis(500);
 /// Status attempts stop once the next one could not end this long after the first send.
 const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -152,7 +150,9 @@ impl Client {
     /// result. They send nothing of their own.
     /// Each query attempt takes a turn with the commands and keeps the game's pacing.
     /// A silent server is asked again while the next attempt can end within 2 seconds
-    /// of the first send. Each attempt waits 500 ms for the reply.
+    /// of the first send. A Quake-family attempt waits 500 ms for the reply.
+    /// A GoldSrc query needs up to four round trips, so it gets the whole 2 seconds
+    /// and one attempt.
     /// So a call ends within 2 seconds of the first send, plus the time to open each
     /// socket, which the client's timeout bounds. Commands that queue between two
     /// attempts delay the later attempt further.
@@ -199,12 +199,13 @@ impl Client {
         let (host, port) = self.target()?;
         let protocol = self.protocol();
         let pacing = self.server.game.profile().pacing;
+        let wait = protocol.status_wait();
         let mut first_send = None;
         loop {
-            let exchange = |socket| protocol.status(socket, STATUS_WAIT);
+            let exchange = |socket| protocol.status(socket, wait);
             let Sent { at, result } = self.send_in_turn(host, port, || Ok(()), exchange).await?;
             let first_send = *first_send.get_or_insert(at);
-            let next_ends = at + pacing + STATUS_WAIT;
+            let next_ends = at + pacing + wait;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
                 return result;
             }
@@ -1267,17 +1268,28 @@ mod goldsrc_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn goldsrc_silent_server_gets_two_status_queries() {
+    async fn goldsrc_silent_server_gets_one_status_query() {
         let (client, mut server) = client();
         let call = spawn_status(&client);
         let a = server.request().await;
-        let b = server.request().await;
         assert_eq!(a.bytes, a2s::info_request(None));
-        assert_eq!(b.bytes, a2s::info_request(None));
-        assert_eq!(b.at - a.at, ms(1500));
         assert_eq!(call.await.unwrap(), Err(Error::Timeout));
         assert_eq!(Instant::now() - a.at, ms(2000));
         assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_survives_four_slow_round_trips() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let challenge = b"\xff\xff\xff\xffA\x01\x02\x03\x04";
+        let replies = [&challenge[..], &info(), &challenge[..], &players()];
+        for reply in replies {
+            let request = server.request().await;
+            sleep_until(request.at + ms(450)).await;
+            request.reply(reply);
+        }
+        assert_lan_party(call.await.unwrap().unwrap());
     }
 
     #[tokio::test(start_paused = true)]

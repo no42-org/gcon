@@ -62,6 +62,19 @@ impl Protocol {
         }
     }
 
+    /// How long one status attempt may take, from its first send.
+    pub(crate) fn status_wait(self) -> Duration {
+        match self {
+            // One request, one reply.
+            #[cfg(feature = "quake")]
+            Protocol::Quake(_) => Duration::from_millis(500),
+            // Up to four round trips. This is the client's whole status deadline,
+            // so a GoldSrc query gets one attempt.
+            #[cfg(feature = "goldsrc")]
+            Protocol::GoldSrc => Duration::from_secs(2),
+        }
+    }
+
     /// Runs one status query on `socket` and closes it. Ends `wait` after the first send.
     pub(crate) async fn status(self, socket: Socket, wait: Duration) -> Result<Status, Error> {
         match self {

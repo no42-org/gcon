@@ -80,7 +80,7 @@ These follow from the facts.
 | A fresh challenge before every command, on the command's socket | the challenge binds the source IP, so a new socket works, and a command costs two packets |
 | A reject packet is `Error::Protocol` | with a fresh challenge it cannot happen in normal use, and nothing ran |
 | One deadline for the whole command exchange, counted from the challenge request | a server that is loading a map answers neither packet |
-| Status is one exchange of up to four packets on one socket | info, then players, each possibly repeated with a challenge, ends 500 ms after its first send |
+| Status is one exchange of up to four packets on one socket | info, then players, each possibly repeated with a challenge, ends 2 s after its first send, which leaves 500 ms for each of the four round trips, and a silent server is not asked again |
 | Pacing is 1500 ms for every GoldSrc game | back-to-back status calls then send at most 160 packets per 60 s, under the limit of 180, and commands send 80 |
 | `Status.vars` is empty | A2S_INFO has fields, not variables, and `A2S_RULES` would cost two more packets |
 | `Player.ping` is absent | A2S does not report it |
