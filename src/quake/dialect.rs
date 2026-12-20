@@ -42,6 +42,8 @@ pub(crate) struct Dialect {
     /// The longest request line `rcon <password> <command>` the server reads whole, in bytes.
     pub max_line_len: usize,
     pub quoting: Quoting,
+    /// Whether the server turns `%` into `.` while it reads a packet.
+    pub rewrites_percent: bool,
 }
 
 pub(crate) static QUAKE3: Dialect = Dialect {
@@ -57,6 +59,7 @@ pub(crate) static QUAKE3: Dialect = Dialect {
     no_password: Some("No rconpassword set on the server.\n"),
     max_line_len: 1023,
     quoting: Quoting::Kept,
+    rewrites_percent: true,
 };
 
 /// OpenJK words the no-password reply differently from ioquake3.
@@ -92,6 +95,7 @@ pub(crate) static QUAKE2: Dialect = Dialect {
     no_password: None,
     max_line_len: 1023,
     quoting: Quoting::Lost,
+    rewrites_percent: false,
 };
 
 pub(crate) static QUAKEWORLD: Dialect = Dialect {

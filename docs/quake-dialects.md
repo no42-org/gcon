@@ -57,6 +57,8 @@ Values come from third-party client behaviour (the `02` request and `01` reply p
 | oob prefix | `FF FF FF FF 02` | unverified |
 | reply header | `FF FF FF FF 01` + `print\n` | unverified |
 | status header | `FF FF FF FF 01` + `statusResponse\n` | unverified |
+| quoting | lost | unverified |
+| line length | 1023 bytes, assumed from QUAKE3. If the real limit is shorter, the server cuts the line and gcon still reports success. | unverified |
 | other fields | as QUAKE3 | unverified |
 
 ## QUAKE2 (id-Software/Quake-2)
@@ -72,6 +74,7 @@ Values come from third-party client behaviour (the `02` request and `01` reply p
 | bad password | `Bad rcon_password.\n` | `SVC_RemoteCommand` | source |
 | no password | none, an empty password gives the bad password reply | `Rcon_Validate` returns 0 for an empty password | source |
 | line length | 1023 bytes for the whole line, a conservative bound | `SVC_RemoteCommand` joins the command into `char remaining[1024]` with `strcat` and no bound | source |
+| packet text | `%` is kept. No rewrite was found on the rcon path. | `server/sv_main.c` | unverified |
 | quoting | lost | arguments are joined with spaces from `Cmd_Argv(i)` | source |
 | flood limit | none found | `server/sv_main.c` | source |
 

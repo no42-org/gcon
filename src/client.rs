@@ -61,6 +61,8 @@ impl Client {
     /// `address` is an IP address or host name, with an optional port.
     /// Without a port the game's default port is used.
     /// A malformed address or password is reported by the first call that needs it.
+    /// A password must be printable ASCII without a space, `"`, `//` or `/*`.
+    /// Games on the Quake 3 engine also refuse `%`.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -100,6 +102,9 @@ impl Client {
     /// `Error::Auth` means the server rejected the password, has none set, or the
     /// password is empty. A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
+    /// The latch never clears. Make a new `Client` after the password is fixed.
+    /// A reply whose whole text is the server's rejection line also latches,
+    /// because the protocol cannot tell the two apart.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
@@ -109,7 +114,7 @@ impl Client {
         let (host, port) = self.target()?;
         let dialect = self.dialect();
         let command = encode_command(command)?;
-        let password = encode_password(&self.server.password)?;
+        let password = encode_password(dialect, &self.server.password)?;
         if !packet::command_fits(dialect, &password, &command) {
             return Err(Error::Invalid("command too long"));
         }
@@ -317,17 +322,17 @@ fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// The password as the game's bytes. `Auth` if it is empty.
-/// Only printable ASCII without `"` and `%` is sent. The server splits its arguments
-/// at whitespace and quotes, and ioquake3 turns `%` and bytes above 127 into `.`
-/// while reading the packet, so such a password would be rejected and latch the client.
-fn encode_password(password: &str) -> Result<Vec<u8>, Error> {
+/// Only a password the server reads back unchanged is sent, because a changed one
+/// would be rejected and latch the client. The server splits its arguments at
+/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
+/// 127 into `.` while reading the packet, and `%` where the dialect says so.
+fn encode_password(dialect: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
     if password.is_empty() {
         return Err(Error::Auth);
     }
-    if !password
-        .chars()
-        .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '%'))
-    {
+    let kept =
+        |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && dialect.rewrites_percent);
+    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
         return Err(Error::Invalid("password cannot be sent to this game"));
     }
     Ok(password.as_bytes().to_vec())
@@ -464,6 +469,9 @@ mod tests {
             "a b",
             "host:",
             "[::1",
+            "[::1]27961",
+            "[host]:27960",
+            "[10.0.0.5]:27960",
         ] {
             assert_eq!(p(bad), None, "{bad}");
         }
@@ -713,6 +721,8 @@ mod tests {
             ("10.0.0.5", "a\0b"),
             ("10.0.0.5", "a\u{1}b"),
             ("10.0.0.5", "a%b"),
+            ("10.0.0.5", "a//b"),
+            ("10.0.0.5", "a/*b"),
             ("10.0.0.5", "J\u{f6}rg"),
             ("10.0.0.5:2796O", "secret"),
         ] {
@@ -723,6 +733,14 @@ mod tests {
             );
             assert!(server.try_request().is_none());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn percent_in_a_password_is_sent_where_the_server_keeps_it() {
+        let (client, mut server) = client_with(Game::Quake2, "10.0.0.5", "50%off");
+        let (result, request) = answered(&client, &mut server, "status", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+        assert_eq!(request.bytes, b"\xff\xff\xff\xffrcon 50%off status");
     }
 
     #[tokio::test(start_paused = true)]
@@ -946,6 +964,20 @@ mod tests {
         assert!(first.await.unwrap_err().is_cancelled());
         request.reply(S);
         assert!(q3dm17(second.await.unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_task_that_died_is_replaced() {
+        let (client, mut server) = client(Game::Quake3);
+        let (dead, result) = watch::channel(None);
+        drop(dead);
+        *client.status_query.lock().unwrap() = Some(result);
+        let call = tokio::spawn({
+            let client = client.clone();
+            async move { client.status().await }
+        });
+        server.request().await.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
     }
 
     #[test]

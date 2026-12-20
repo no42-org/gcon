@@ -84,6 +84,11 @@ Quake 2 and QuakeWorld cannot tell a missing server password from a wrong one.
 Both return `Error::Auth`, and the client then sends no more commands.
 `status` still works.
 
+The password latch never clears.
+Make a new `Client` once the password is fixed.
+A reply whose whole text is the server's rejection line also sets the latch, because the protocol cannot tell the two apart.
+Replies carry no proof of origin, so someone who can forge the server's address can set the latch or fake a status.
+
 The client spaces its sends to one server.
 The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.
 Medal of Honor Allied Assault also gets 1000 ms, because it is untested.
@@ -92,6 +97,8 @@ A call can wait for the gap before it sends.
 
 ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
 gcon refuses such a password, but sends such a command as given.
+The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
+A password must be printable ASCII without a space, `"`, `//` or `/*`.
 
 A command's output ends after 100 ms without a datagram.
 Output that pauses for longer is cut, and the call still returns it as complete.
