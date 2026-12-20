@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::quake::dialect::{Dialect, MOHAA, QUAKE2, QUAKE3, QUAKEWORLD};
+use crate::quake::dialect::{Dialect, JEDI, MOHAA, QUAKE2, QUAKE3, QUAKEWORLD};
 
 /// A game server family gcon can talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,8 +48,8 @@ impl Game {
     pub(crate) fn profile(self) -> Profile {
         let (default_port, pacing, dialect) = match self {
             Game::Tremulous => (30720, QUAKE3_PACING, &QUAKE3),
-            Game::JediOutcast => (28070, QUAKE3_PACING, &QUAKE3),
-            Game::JediAcademy => (29070, QUAKE3_PACING, &QUAKE3),
+            Game::JediOutcast => (28070, QUAKE3_PACING, &JEDI),
+            Game::JediAcademy => (29070, QUAKE3_PACING, &JEDI),
             Game::SoldierOfFortune2 => (20100, QUAKE3_PACING, &QUAKE3),
             Game::CallOfDuty | Game::CallOfDutyUnitedOffensive => (28960, QUAKE3_PACING, &QUAKE3),
             Game::MedalOfHonorAlliedAssault => (12203, DEFAULT_PACING, &MOHAA),
@@ -89,6 +89,9 @@ mod tests {
             &QUAKEWORLD
         ));
         assert_eq!(Game::Quake2.profile().pacing, Duration::from_millis(600));
+        let jedi = Game::JediAcademy.profile().dialect;
+        assert!(std::ptr::eq(jedi, &JEDI));
+        assert_eq!(jedi.no_password, Some("No rconpassword set.\n"));
     }
 
     #[test]

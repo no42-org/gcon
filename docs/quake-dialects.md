@@ -32,9 +32,19 @@ All Quake 3 dialect games use a pacing of 1000 ms.
 |---|---|---|
 | id-Software/RTCW-MP `src/server/sv_main.c` | Same `statusResponse` and player line. Messages `Bad rconpassword.` and `No rconpassword set on the server.` Reply chunk is `256 - 16`. No rate limiter found. | source |
 | id-Software/Enemy-Territory `src/server/sv_main.c` | Same as RTCW-MP. | source |
-| JACoders/OpenJK `codemp/server/sv_main.cpp` | Same `statusResponse` and player line. No password text is `No rconpassword set.`, which differs from the QUAKE3 value. Per-address limit is configurable with `sv_maxOOBRateIP`, default not read. | source |
+| JACoders/OpenJK `codemp/server/sv_main.cpp` (Jedi Academy) | Same `statusResponse` and player line. `SVC_RemoteCommand` prints `No rconpassword set.\n`, which differs from the QUAKE3 value. Per-address limit is configurable with `sv_maxOOBRateIP`, default not read. | source |
+| Jedi Outcast | No source read. Shares the JEDI dialect on the assumption that it matches Jedi Academy. | unverified |
 | Call of Duty, United Offensive, Soldier of Fortune 2 | No engine source. Assumed to follow stock Quake 3. | unverified |
 | Urban Terror, Tremulous, Smokin' Guns, OpenArena, Elite Force | Not read. Assumed to follow ioquake3. | unverified |
+
+## JEDI
+
+Equal to QUAKE3 except for the no-password reply.
+Used by Jedi Academy and, unverified, Jedi Outcast.
+
+| Field | Value | Source | State |
+|---|---|---|---|
+| no password | `No rconpassword set.\n` | OpenJK `codemp/server/sv_main.cpp`, `SVC_RemoteCommand` | source |
 
 ## MOHAA
 
@@ -83,4 +93,4 @@ Values come from third-party client behaviour (the `02` request and `01` reply p
 ## Differences from the plan
 
 - `QUAKE3` games use a pacing of 1000 ms instead of 600 ms because of the ioquake3 limit above.
-- OpenJK uses `No rconpassword set.` where the QUAKE3 dialect expects `No rconpassword set on the server.`
+- Jedi Outcast and Jedi Academy use the JEDI dialect, because OpenJK says `No rconpassword set.` where QUAKE3 expects `No rconpassword set on the server.`

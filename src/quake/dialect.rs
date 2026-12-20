@@ -57,6 +57,12 @@ pub(crate) static QUAKE3: Dialect = Dialect {
     quoting: Quoting::Kept,
 };
 
+/// OpenJK words the no-password reply differently from ioquake3.
+pub(crate) static JEDI: Dialect = Dialect {
+    no_password: Some("No rconpassword set.\n"),
+    ..QUAKE3
+};
+
 pub(crate) static MOHAA: Dialect = Dialect {
     oob: b"\xff\xff\xff\xff\x02",
     reply_header: b"\xff\xff\xff\xff\x01print\n",
