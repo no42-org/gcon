@@ -75,9 +75,14 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Answer, Error> {
 }
 
 /// What a players query that gets no answer means.
+/// Each variant exists with the family that uses it.
 pub(crate) enum UnansweredPlayers {
     /// The query fails with `Error::Timeout`. GoldSrc.
+    #[cfg(feature = "goldsrc")]
     Fails,
+    /// The status has an empty player list. Source.
+    #[cfg(feature = "source")]
+    IsEmpty,
 }
 
 /// Runs one status query on `socket`: info, then players, each repeated once with a challenge.
@@ -86,6 +91,7 @@ pub(crate) enum UnansweredPlayers {
 /// Closes the socket on return.
 /// `Error::Auth` if the server answers with text, such as the ban notice.
 /// `Error::Timeout` if the info answer is missing at the end of `wait`.
+/// A missing players answer ends the query at the end of `wait`, as `unanswered_players` says.
 /// `Error::Protocol` for an answer that cannot be decoded, or a second, different
 /// challenge for one request.
 pub(crate) async fn status(
@@ -118,9 +124,14 @@ pub(crate) async fn status(
         },
     )
     .await?;
-    let players = match (players, unanswered_players) {
-        (Some(players), _) => players,
-        (None, UnansweredPlayers::Fails) => return Err(Error::Timeout),
+    let players = match players {
+        Some(players) => players,
+        None => match unanswered_players {
+            #[cfg(feature = "goldsrc")]
+            UnansweredPlayers::Fails => return Err(Error::Timeout),
+            #[cfg(feature = "source")]
+            UnansweredPlayers::IsEmpty => Vec::new(),
+        },
     };
     Ok(Status {
         name: Some(info.name),

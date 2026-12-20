@@ -10,11 +10,14 @@ pub(crate) mod packet;
 pub(crate) mod split;
 
 use crate::Error;
-use crate::net::{Network, Stream};
+use crate::a2s::{self, UnansweredPlayers};
+use crate::net::{Network, Socket, Stream};
 use crate::protocol::{Reply, Request};
 use crate::reply::{MAX_REPLY, QUIET, deadline_at};
+use crate::status::Status;
 use crate::text::decode_utf8;
 use packet::{AUTH, AUTH_RESPONSE, COMMAND, Decoder, MARKER_TAIL, MAX_BODY, Packet, RESPONSE};
+use split::Reassembler;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
@@ -58,6 +61,37 @@ pub(crate) fn quote(value: &str) -> Result<String, Error> {
         return Err(Error::Invalid("value cannot be quoted for this game"));
     }
     Ok(format!("\"{value}\""))
+}
+
+/// The name CS:GO gives the one players entry that only states the slots.
+const MAX_PLAYERS_ENTRY: &str = "Max Players";
+
+/// Runs one status query on `socket`: info, then players. Closes the socket on return.
+/// Ends `wait` after the first send.
+/// A players query without an answer gives the status with an empty player list,
+/// at the end of `wait`.
+/// The one entry CS:GO sends in place of its players, named `Max Players` with the
+/// slot count as score, is no player. Any other players reply is kept as it is.
+/// `Error::Auth` if the server answers with text, such as `Banned by server`.
+/// `Error::Timeout` if the info answer is missing at the end of `wait`.
+/// `Error::Protocol` for an answer that cannot be decoded, a compressed split reply,
+/// or a second, different challenge for one request.
+pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Error> {
+    let mut split = Reassembler::default();
+    let mut status = a2s::status(
+        socket,
+        wait,
+        |datagram| split.push(datagram),
+        UnansweredPlayers::IsEmpty,
+    )
+    .await?;
+    if let [only] = status.players.as_slice() {
+        let slots = status.max_players.and_then(|max| i32::try_from(max).ok());
+        if only.name == MAX_PLAYERS_ENTRY && only.score.is_some() && only.score == slots {
+            status.players.clear();
+        }
+    }
+    Ok(status)
 }
 
 /// The connection to one server and what the client knows about it.
@@ -260,7 +294,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::fake::{Connection, FakeServer, fake};
+    use crate::a2s::fixtures::{CH, assert_lan_party, info, players};
+    use crate::net::fake::{self, Connection, FakeServer, fake};
     use packet::encode;
     use tokio::task::JoinHandle;
     use tokio::time::{sleep, sleep_until};
@@ -924,5 +959,203 @@ mod tests {
         serve_command(&mut connection, b"y").await;
         assert_eq!(task.await.unwrap().0, text("y"));
         assert!(old.is_closed(), "the replaced session is dropped");
+    }
+
+    /// A Source split fragment: `number`, from 0, of `total` fragments of reply `id`.
+    fn fragment(id: i32, total: u8, number: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = b"\xfe\xff\xff\xff".to_vec();
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&[total, number]);
+        out.extend_from_slice(&1248i16.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// An info reply of a CS:GO server with 10 slots.
+    fn csgo_info() -> Vec<u8> {
+        [
+            &b"\xff\xff\xff\xffI\x11"[..],
+            b"Office League\0",
+            b"de_inferno\0",
+            b"csgo\0",
+            b"Counter-Strike: Global Offensive\0",
+            b"\xda\x02",
+            b"\x00\x0a\x00dl\x00\x01",
+            b"1.38.8.1\0",
+        ]
+        .concat()
+    }
+
+    /// A players reply with these names and scores.
+    fn players_reply(entries: &[(&str, i32)]) -> Vec<u8> {
+        let mut out = b"\xff\xff\xff\xffD".to_vec();
+        out.push(entries.len() as u8);
+        for (index, (name, score)) in entries.iter().enumerate() {
+            out.push(index as u8);
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+            out.extend_from_slice(&score.to_le_bytes());
+            out.extend_from_slice(&1.5f32.to_le_bytes());
+        }
+        out
+    }
+
+    /// Runs one status query with the Source status wait of 2 s on a fake server.
+    fn run_status() -> (JoinHandle<Result<Status, Error>>, FakeServer) {
+        let (network, server) = fake();
+        let task =
+            tokio::spawn(async move { status(network.open("h", 27015).await?, ms(2000)).await });
+        (task, server)
+    }
+
+    /// Answers the info request with `info_reply` and returns the players request.
+    async fn answer_info(server: &mut FakeServer, info_reply: &[u8]) -> fake::Request {
+        server.request().await.reply(info_reply);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request
+    }
+
+    /// The names and scores of the players of a status query whose players reply holds `entries`.
+    async fn players_left(entries: &[(&str, i32)]) -> Vec<(String, Option<i32>)> {
+        let (task, mut server) = run_status();
+        answer_info(&mut server, &csgo_info())
+            .await
+            .reply(&players_reply(entries));
+        let status = task.await.unwrap().unwrap();
+        assert_eq!(status.max_players, Some(10));
+        status
+            .players
+            .into_iter()
+            .map(|p| (p.name, p.score))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_round_trip() {
+        let (task, mut server) = run_status();
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(None));
+        request.reply(CH);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(Some([1, 2, 3, 4])));
+        request.reply(&info());
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request.reply(CH);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(Some([1, 2, 3, 4])));
+        request.reply(&players());
+        assert_lan_party(task.await.unwrap().unwrap());
+        assert!(server.try_request().is_none());
+    }
+
+    /// Runs a status query whose players reply comes as two fragments of reply `id`,
+    /// the second one first. `payload` is what the fragments carry, cut after 10 bytes.
+    async fn split_players(id: i32, payload: &[u8]) -> Result<Status, Error> {
+        let (task, mut server) = run_status();
+        let request = answer_info(&mut server, &info()).await;
+        let (head, tail) = payload.split_at(10);
+        request.reply(&fragment(id, 2, 1, tail));
+        request.reply(&fragment(id, 2, 0, head));
+        task.await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_players_reply() {
+        assert_lan_party(split_players(7, &players()).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_players_reply_with_the_compression_bit() {
+        let id = 0x8000_0007u32 as i32;
+        assert_lan_party(split_players(id, &players()).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_players_reply_without_the_inner_header() {
+        assert_lan_party(split_players(7, &players()[4..]).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn compressed_reply_is_a_protocol_error() {
+        let id = 0x8000_0007u32 as i32;
+        let bzip2 = b"\x40\0\0\0\x01\x02\x03\x04BZh91AY&SY";
+        assert_eq!(split_players(id, bzip2).await, Err(Error::Protocol));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn banned_address_is_auth() {
+        let (task, mut server) = run_status();
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xfflBanned by server\n\0");
+        assert_eq!(task.await.unwrap(), Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn csgo_max_players_entry_is_removed() {
+        assert_eq!(players_left(&[("Max Players", 10)]).await, []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_player_called_max_players_is_kept() {
+        assert_eq!(
+            players_left(&[("Max Players", 3)]).await,
+            [("Max Players".into(), Some(3))]
+        );
+        assert_eq!(
+            players_left(&[("Sarge", 10)]).await,
+            [("Sarge".into(), Some(10))]
+        );
+        assert_eq!(
+            players_left(&[("Max Players", 10), ("Sarge", 7)]).await,
+            [("Max Players".into(), Some(10)), ("Sarge".into(), Some(7))]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn four_slow_round_trips_fit() {
+        let (task, mut server) = run_status();
+        for reply in [CH.to_vec(), info(), CH.to_vec(), players()] {
+            let request = server.request().await;
+            sleep_until(request.at + ms(450)).await;
+            request.reply(&reply);
+        }
+        assert_lan_party(task.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_players_query_gives_an_empty_list() {
+        let (task, mut server) = run_status();
+        let first = server.request().await;
+        first.reply(&info());
+        server.request().await;
+        let status = task.await.unwrap().unwrap();
+        assert_eq!(Instant::now() - first.at, ms(2000));
+        assert_eq!(status.name.as_deref(), Some("LAN Party #1"));
+        assert_eq!(status.map.as_deref(), Some("de_dust2"));
+        assert_eq!(status.max_players, Some(16));
+        assert!(status.players.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_info_query_times_out() {
+        let (task, mut server) = run_status();
+        let first = server.request().await;
+        assert_eq!(task.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - first.at, ms(2000));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_players_reply_is_still_a_protocol_error() {
+        let (task, mut server) = run_status();
+        answer_info(&mut server, &info())
+            .await
+            .reply(b"\xff\xff\xff\xffD");
+        assert_eq!(task.await.unwrap(), Err(Error::Protocol));
     }
 }
