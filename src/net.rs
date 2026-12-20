@@ -23,16 +23,22 @@ pub(crate) enum Network {
 
 impl Network {
     /// A socket for one exchange with `host:port`, on a fresh local port.
-    /// Resolves the host name on every call.
+    /// Resolves the host name on every call and prefers its first IPv4 address.
     /// A name that does not resolve is `Error::Timeout`.
     pub(crate) async fn open(&self, host: &str, port: u16) -> Result<Socket, Error> {
         match self {
             Network::Udp => {
                 // Any resolver failure means the name is unusable, so it is a timeout.
-                let addr = lookup_host((host, port))
+                let addrs: Vec<_> = lookup_host((host, port))
                     .await
                     .map_err(|_| Error::Timeout)?
-                    .next()
+                    .collect();
+                // Most engines in scope listen on IPv4 only, while names such as
+                // `localhost` often resolve to IPv6 first.
+                let addr = *addrs
+                    .iter()
+                    .find(|addr| addr.is_ipv4())
+                    .or(addrs.first())
                     .ok_or(Error::Timeout)?;
                 let local = if addr.is_ipv4() {
                     "0.0.0.0:0"

@@ -150,6 +150,17 @@ async fn server_on_ipv6() {
     assert_eq!(text.as_deref(), Ok("v6\n"));
 }
 
+// `localhost` often resolves to `::1` first, and most servers in scope listen on IPv4 only.
+#[tokio::test]
+async fn host_name_reaches_an_ipv4_only_server() {
+    let address = server(|_| at_once(vec![print("v4\n")])).await;
+    let port = address.rsplit(':').next().unwrap();
+    let text = client(&format!("localhost:{port}"))
+        .command("echo hi")
+        .await;
+    assert_eq!(text.as_deref(), Ok("v4\n"));
+}
+
 #[tokio::test]
 async fn unresolvable_host_is_a_timeout() {
     let result = client("no-such-host.invalid").command("echo hi").await;

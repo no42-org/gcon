@@ -565,6 +565,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn longest_timeout_still_returns_the_reply() {
+        let (client, mut server) = client(Game::Quake3);
+        let client = client.with_timeout(Duration::MAX);
+        let (result, _) = answered(&client, &mut server, "a", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn dropped_before_send_never_runs() {
         let (client, mut server) = client(Game::Quake3);
         let mut a = spawn_all(&client, &["a"]);

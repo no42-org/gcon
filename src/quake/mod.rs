@@ -16,6 +16,8 @@ use tokio::time::{Instant, timeout_at};
 
 /// Silence that ends an RCON reply. The protocol does not mark the last datagram.
 pub(crate) const QUIET: Duration = Duration::from_millis(100);
+/// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
+const MAX_REPLY: usize = 1 << 20;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reply {
@@ -36,7 +38,7 @@ async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error>
 /// Waits up to `deadline` after the send for the first datagram.
 /// The reply ends when no datagram arrives for `QUIET`.
 /// `Error::Timeout` if nothing arrives, or if datagrams keep arriving until `deadline`.
-/// `Error::Protocol` if any datagram has the wrong header.
+/// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds `MAX_REPLY`.
 pub(crate) async fn command(
     socket: Socket,
     d: &Dialect,
@@ -45,7 +47,11 @@ pub(crate) async fn command(
     deadline: Duration,
 ) -> Result<Reply, Error> {
     socket.send(&packet::command(d, password, command)).await?;
-    let deadline_at = Instant::now() + deadline;
+    // A huge timeout such as `Duration::MAX` overflows `Instant`, so it means "about never".
+    let now = Instant::now();
+    let deadline_at = now
+        .checked_add(deadline)
+        .unwrap_or(now + Duration::from_secs(30 * 365 * 24 * 3600));
 
     let mut bytes = Vec::new();
     let mut next_by = deadline_at;
@@ -53,6 +59,9 @@ pub(crate) async fn command(
         match recv_by(&socket, next_by).await? {
             Some(datagram) => {
                 bytes.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
+                if bytes.len() > MAX_REPLY {
+                    return Err(Error::Protocol);
+                }
                 next_by = (Instant::now() + QUIET).min(deadline_at);
             }
             // `next_by` is below the deadline only after a datagram, so this
@@ -241,6 +250,47 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn quakeworld_bad_password_ends_in_nul() {
+        assert_eq!(
+            single(&QUAKEWORLD, b"\xff\xff\xff\xffnBad rcon_password.\n\0").await,
+            Ok(Reply::BadPassword)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quakeworld_output_drops_the_nul_of_each_datagram() {
+        let (task, mut server) = run(&QUAKEWORLD, 5000);
+        let request = server.request().await;
+        request.reply(b"\xff\xff\xff\xffnfoo\n\0");
+        request.reply(b"\xff\xff\xff\xffnbar\n\0");
+        assert_eq!(task.await.unwrap(), Ok(Reply::Text("foo\nbar\n".into())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reply_above_one_mib_is_refused() {
+        let (task, mut server) = run(&QUAKE3, 5000);
+        let request = server.request().await;
+        let chunk = print(&"x".repeat(60_000));
+        for _ in 0..18 {
+            request.reply(&chunk);
+        }
+        assert_eq!(task.await.unwrap(), Err(Error::Protocol));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reply_of_one_mib_is_kept() {
+        let (task, mut server) = run(&QUAKE3, 5000);
+        let request = server.request().await;
+        for _ in 0..16 {
+            request.reply(&print(&"x".repeat(65_536)));
+        }
+        let Ok(Reply::Text(text)) = task.await.unwrap() else {
+            panic!("a reply of 1 MiB is text");
+        };
+        assert_eq!(text.len(), 1 << 20);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn wrong_header() {
         assert_eq!(
             single(&QUAKE3, b"\xff\xff\xff\xffdisconnect").await,
@@ -274,6 +324,18 @@ mod tests {
             .await
             .reply(b"\xff\xff\xff\xffn\\map\\dm4\n");
         assert_eq!(task.await.unwrap().unwrap().map.as_deref(), Some("dm4"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quakeworld_status_ends_in_nul() {
+        let (task, mut server) = run_status(&QUAKEWORLD);
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xffn\\map\\dm4\n17 5 3 25 \"player\" \"base\" 4 4\n\0");
+        let status = task.await.unwrap().unwrap();
+        assert_eq!(status.map.as_deref(), Some("dm4"));
+        assert_eq!(status.players.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

@@ -16,9 +16,13 @@ pub(crate) fn status(d: &Dialect) -> Vec<u8> {
     [d.oob, d.status_request.as_bytes()].concat()
 }
 
-/// The datagram without its header. `Error::Protocol` if the header does not match.
+/// The datagram without its header and without one trailing NUL byte.
+/// `Error::Protocol` if the header does not match.
 pub(crate) fn payload<'a>(header: &[u8], datagram: &'a [u8]) -> Result<&'a [u8], Error> {
-    datagram.strip_prefix(header).ok_or(Error::Protocol)
+    let payload = datagram.strip_prefix(header).ok_or(Error::Protocol)?;
+    // QuakeWorld sends the C string with its terminator (`QW/server/sv_send.c`,
+    // `strlen(send)+1`). No reply text holds a NUL, so dropping one is safe for every dialect.
+    Ok(payload.strip_suffix(b"\0").unwrap_or(payload))
 }
 
 #[cfg(test)]
@@ -57,6 +61,22 @@ mod tests {
         assert_eq!(
             payload(QUAKE3.reply_header, b"\xff\xff\xff\xffprint\n"),
             Ok(&b""[..])
+        );
+    }
+
+    #[test]
+    fn payload_drops_one_trailing_nul() {
+        assert_eq!(
+            payload(QUAKEWORLD.reply_header, b"\xff\xff\xff\xffnhello\n\0"),
+            Ok(&b"hello\n"[..])
+        );
+        assert_eq!(
+            payload(QUAKE3.reply_header, b"\xff\xff\xff\xffprint\n\0"),
+            Ok(&b""[..])
+        );
+        assert_eq!(
+            payload(QUAKE3.reply_header, b"\xff\xff\xff\xffprint\na\0\0"),
+            Ok(&b"a\0"[..])
         );
     }
 

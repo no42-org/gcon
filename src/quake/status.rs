@@ -9,7 +9,7 @@ use crate::status::{Player, Status};
 use crate::text;
 
 /// Parses a status reply payload (the datagram without its header).
-/// The first line is the info string, one line per player follows.
+/// The first line is the info string, one line per player follows. Blank lines are skipped.
 /// `Error::Protocol` if there is no info string or a player line is malformed.
 pub(crate) fn parse(d: &Dialect, payload: &[u8]) -> Result<Status, Error> {
     let text = text::decode(payload);
@@ -21,7 +21,8 @@ pub(crate) fn parse(d: &Dialect, payload: &[u8]) -> Result<Status, Error> {
 
     let mut status = Status::default();
     let tokens: Vec<&str> = info.split('\\').collect();
-    for pair in tokens.chunks(2) {
+    // An empty key comes from a trailing backslash and names nothing.
+    for pair in tokens.chunks(2).filter(|pair| !pair[0].is_empty()) {
         let value = pair.get(1).copied().unwrap_or("");
         status.vars.insert(pair[0].to_owned(), value.to_owned());
     }
@@ -32,7 +33,8 @@ pub(crate) fn parse(d: &Dialect, payload: &[u8]) -> Result<Status, Error> {
         .get(d.max_players_key)
         .and_then(|v| v.parse().ok());
 
-    for line in lines {
+    // A blank line carries no player, so it must not fail the whole reply.
+    for line in lines.filter(|line| !line.is_empty()) {
         status.players.push(parse_player(&d.player_line, line)?);
     }
     Ok(status)
@@ -79,6 +81,7 @@ fn quoted_to_next(s: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::quake::dialect::{QUAKE2, QUAKE3, QUAKEWORLD};
+    use crate::quake::packet::payload;
 
     #[test]
     fn quake3_status() {
@@ -159,6 +162,71 @@ mod tests {
                 .max_players,
             None
         );
+    }
+
+    #[test]
+    fn blank_lines_and_empty_keys_are_skipped() {
+        let s = parse(&QUAKE3, b"\\mapname\\q3dm1\\\n\n1 2 \"n\"\n\n").unwrap();
+        assert_eq!(s.vars.keys().collect::<Vec<_>>(), ["mapname"]);
+        assert_eq!(s.players.len(), 1);
+    }
+
+    /// Whole datagrams, so the header and trailing NUL handling is part of the check.
+    #[test]
+    fn hostile_payloads_give_ok_or_protocol() {
+        // (dialect, payload after the header, players on success or `None` for `Protocol`)
+        let rows: [(&Dialect, &[u8], Option<usize>); 18] = [
+            (&QUAKE3, b"\\mapname\\a\n1 2 \"\n", None),
+            (&QUAKE3, b"\\mapname\\a\n1 2 name\n", None),
+            (&QUAKE3, b"\\mapname\\a\n1  2 \"n\"\n", None),
+            (&QUAKE3, b"\\mapname\\a\r\n1 2 \"n\"\r\n", Some(1)),
+            (&QUAKE3, b"\\mapname\\a\n1 2 \"n\"\n\0", Some(1)),
+            (&QUAKE3, b"\\mapname\\a\n1 2 \"n\"\n\n", Some(1)),
+            (&QUAKE3, b"\\mapname\\a\nx 2 \"n\"\n", None),
+            (&QUAKE3, b"\\mapname\\a\n1 -2 \"n\"\n", None),
+            (&QUAKE3, b"\\mapname\\a\n\0\0", None),
+            (&QUAKEWORLD, b"\\map\\a\n1 2 3 4 \"\n", None),
+            (&QUAKEWORLD, b"\\map\\a\n1 2 3 4 name base 0 0\n", None),
+            (&QUAKEWORLD, b"\\map\\a\n1 2  3 4 \"n\" \"s\" 0 0\n", None),
+            (
+                &QUAKEWORLD,
+                b"\\map\\a\r\n1 2 3 4 \"n\" \"s\" 0 0\r\n",
+                Some(1),
+            ),
+            (
+                &QUAKEWORLD,
+                b"\\map\\a\n1 2 3 4 \"n\" \"s\" 0 0\n\0",
+                Some(1),
+            ),
+            (
+                &QUAKEWORLD,
+                b"\\map\\a\n1 2 3 4 \"n\" \"s\" 0 0\n\n",
+                Some(1),
+            ),
+            (&QUAKEWORLD, b"\\map\\a\n1 x 3 4 \"n\" \"s\" 0 0\n", None),
+            (
+                &QUAKEWORLD,
+                b"\\map\\a\n1 2 3 4 \"a b\" \"s\" 0 0\n",
+                Some(1),
+            ),
+            (&QUAKEWORLD, b"\\map\\a\n1 2 3 4 \"n\n", None),
+        ];
+        for (d, rest, expected) in rows {
+            let datagram = [d.status_header, rest].concat();
+            let result = payload(d.status_header, &datagram).and_then(|p| parse(d, p));
+            assert_eq!(
+                result.map(|s| s.players.len()),
+                expected.ok_or(Error::Protocol),
+                "{:?}",
+                text::decode(rest)
+            );
+        }
+    }
+
+    #[test]
+    fn quakeworld_name_may_hold_a_space() {
+        let s = parse(&QUAKEWORLD, b"\\map\\a\n1 2 3 4 \"a b\" \"s\" 0 0\n").unwrap();
+        assert_eq!(s.players[0].name, "a b");
     }
 
     #[test]

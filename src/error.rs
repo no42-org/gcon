@@ -38,14 +38,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// `EHOSTDOWN`, reported when a host on the LAN is down. Rust gives it no
+/// `ErrorKind` of its own, so it is matched by its number, which differs per OS.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const EHOSTDOWN: i32 = 112;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const EHOSTDOWN: i32 = 64;
+
 impl From<std::io::Error> for Error {
-    /// Refused, reset and unreachable mean no server answered, so they map to `Timeout`.
+    /// Refused, reset, unreachable and down mean no server answered, so they map to `Timeout`.
     fn from(err: std::io::Error) -> Self {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(EHOSTDOWN) {
+            return Error::Timeout;
+        }
         match err.kind() {
             ErrorKind::ConnectionRefused
             | ErrorKind::ConnectionReset
             | ErrorKind::HostUnreachable
-            | ErrorKind::NetworkUnreachable => Error::Timeout,
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::NetworkDown => Error::Timeout,
             kind => Error::Io(kind),
         }
     }
@@ -63,9 +75,19 @@ mod tests {
             ConnectionReset,
             HostUnreachable,
             NetworkUnreachable,
+            NetworkDown,
         ] {
             assert_eq!(Error::from(std::io::Error::from(kind)), Error::Timeout);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_down_is_a_timeout() {
+        assert_eq!(
+            Error::from(std::io::Error::from_raw_os_error(EHOSTDOWN)),
+            Error::Timeout
+        );
     }
 
     #[test]
