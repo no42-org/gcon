@@ -197,7 +197,7 @@ async fn ask<T>(
                 Some(earlier) if earlier == challenge => {}
                 Some(_) => return Err(Error::Protocol),
             },
-            Answer::Print(_) => return Err(Error::Auth),
+            Answer::Print => return Err(Error::Auth),
             answer => {
                 if let Some(picked) = pick(answer) {
                     return Ok(picked);

@@ -33,7 +33,7 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Datagram<'_>, Error> {
     if let Some(rest) = body.strip_prefix(CHALLENGE_PREFIX) {
         let rest = without_trailing_nuls(rest);
         let digits = rest.strip_suffix(b"\n").unwrap_or(rest);
-        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        if !digits.iter().all(u8::is_ascii_digit) {
             return Err(Error::Protocol);
         }
         let number = std::str::from_utf8(digits).map_err(|_| Error::Protocol)?;
