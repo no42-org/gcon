@@ -576,6 +576,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn status_with_both_challenges_sends_four_requests() {
+        let (task, mut server) = run_status();
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(None));
+        request.reply(CH);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(Some([1, 2, 3, 4])));
+        request.reply(&info());
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request.reply(CH);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(Some([1, 2, 3, 4])));
+        request.reply(&players());
+        assert_lan_party(task.await.unwrap().unwrap());
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn split_players_reply() {
         let (task, mut server) = run_status();
         server.request().await.reply(&info());
