@@ -16,6 +16,8 @@ pub(crate) enum PlayerLine {
 #[derive(Clone, Copy)]
 pub(crate) enum Quoting {
     Kept,
+    /// Also the choice for an engine whose rcon handler was not read:
+    /// a value that is safe without quotes is safe either way.
     Lost,
 }
 
@@ -63,11 +65,18 @@ pub(crate) static JEDI: Dialect = Dialect {
     ..QUAKE3
 };
 
+/// Engines that branched off before Quake 3 1.32 and whose rcon handler was not read.
+/// They may rebuild the command from its tokens, so quotes count as lost.
+pub(crate) static EARLY_QUAKE3: Dialect = Dialect {
+    quoting: Quoting::Lost,
+    ..QUAKE3
+};
+
 pub(crate) static MOHAA: Dialect = Dialect {
     oob: b"\xff\xff\xff\xff\x02",
     reply_header: b"\xff\xff\xff\xff\x01print\n",
     status_header: b"\xff\xff\xff\xff\x01statusResponse\n",
-    ..QUAKE3
+    ..EARLY_QUAKE3
 };
 
 pub(crate) static QUAKE2: Dialect = Dialect {

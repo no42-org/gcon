@@ -77,6 +77,8 @@ All clones share one queue, one pacing clock and one password latch.
 
 Pass every player name through `Client::quote`.
 Quake 2 and QuakeWorld drop quotes, so there `quote` refuses a value that would split the command.
+Elite Force, Soldier of Fortune 2 and Medal of Honor get the same strict rule, because their quoting is unverified.
+There a name with a space, `"`, `;`, `$`, `//` or `/*` is refused, so address that player by client number.
 
 Quake 2 and QuakeWorld cannot tell a missing server password from a wrong one.
 Both return `Error::Auth`, and the client then sends no more commands.

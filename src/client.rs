@@ -200,15 +200,19 @@ impl Client {
     /// Pass every player name through this before putting it into a command.
     /// Games that drop quotes get the value unchanged, so a value that would split
     /// or change the command there is refused with `Error::Invalid`.
+    /// That covers Quake 2 and QuakeWorld. Elite Force, Soldier of Fortune 2 and
+    /// Medal of Honor get the same rule, because their quoting is unverified.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
         // Quake 2 splits at every byte up to the space, so only printable ASCII
         // stays one argument there. A control character or NUL breaks every engine.
         let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
+        // Outside quotes the engines read `//` and `/*` as the start of a comment.
+        let comment = value.contains("//") || value.contains("/*");
         match self.dialect().quoting {
             Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
                 Ok(format!("\"{value}\""))
             }
-            Quoting::Lost if !value.is_empty() && value.chars().all(unquoted) => {
+            Quoting::Lost if !value.is_empty() && !comment && value.chars().all(unquoted) => {
                 Ok(value.to_string())
             }
             _ => Err(Error::Invalid("value cannot be quoted for this game")),
@@ -959,8 +963,12 @@ mod tests {
         let q2 = Client::new(Game::Quake2, "h", "p");
         assert_eq!(q2.quote("Sarge"), Ok("Sarge".into()));
         assert_eq!(q2.quote("!~^1x"), Ok("!~^1x".into()));
+        assert_eq!(q2.quote("a/b"), Ok("a/b".into()));
         for bad in [
             "",
+            "//x",
+            "a//b",
+            "a/*b",
             "a b",
             "a\"b",
             "a;b",
@@ -972,6 +980,19 @@ mod tests {
             "a\u{a0}b",
         ] {
             assert!(matches!(q2.quote(bad), Err(Error::Invalid(_))), "{bad:?}");
+        }
+        // Quoting is unverified for these, so they get the strict rule.
+        for game in [
+            Game::EliteForce,
+            Game::SoldierOfFortune2,
+            Game::MedalOfHonorAlliedAssault,
+        ] {
+            let client = Client::new(game, "h", "p");
+            assert_eq!(client.quote("Sarge"), Ok("Sarge".into()), "{game:?}");
+            assert!(
+                matches!(client.quote("a b"), Err(Error::Invalid(_))),
+                "{game:?}"
+            );
         }
     }
 }

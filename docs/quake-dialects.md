@@ -100,5 +100,5 @@ Quake 2 and QuakeWorld use 600 ms.
 
 ## Unverified leads
 
-- Engines before Quake 3 1.32 (Elite Force, possibly Medal of Honor Allied Assault and Soldier of Fortune II) may rebuild the command from its tokens. That would make `Quoting::Kept` unsafe for them.
+- Engines before Quake 3 1.32 (Elite Force, possibly Medal of Honor Allied Assault and Soldier of Fortune II) may rebuild the command from its tokens. That would make `Quoting::Kept` unsafe for them, so gcon treats their quotes as lost.
 - Later Call of Duty titles may answer a wrong password with `Invalid password.`.
