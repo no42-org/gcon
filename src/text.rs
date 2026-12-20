@@ -17,22 +17,14 @@ pub(crate) fn encode(text: &str) -> Option<Vec<u8>> {
 
 /// Removes color codes from game text.
 /// A code is a `^` followed by an ASCII letter or digit. Both characters are dropped.
-/// `^^` is kept as is, so the second caret never starts a code.
 pub fn strip_colors(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        out.push(c);
-        if c != '^' {
-            continue;
-        }
-        match chars.peek() {
-            Some('^') => out.extend(chars.next()),
-            Some(n) if n.is_ascii_alphanumeric() => {
-                out.pop();
-                chars.next();
-            }
-            _ => {}
+        if c == '^' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
+            chars.next();
+        } else {
+            out.push(c);
         }
     }
     out
@@ -56,7 +48,8 @@ mod tests {
     #[test]
     fn strip_colors_removes_caret_plus_alphanumeric() {
         assert_eq!(strip_colors("^1Red^7Player"), "RedPlayer");
-        assert_eq!(strip_colors("a^^b"), "a^^b");
+        assert_eq!(strip_colors("a^^b"), "a^");
+        assert_eq!(strip_colors("^^1x"), "^x");
         assert_eq!(strip_colors("end^"), "end^");
         assert_eq!(strip_colors("^xname"), "name");
     }
