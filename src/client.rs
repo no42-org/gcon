@@ -6,9 +6,8 @@
 //! The public client: ordering, pacing, deadlines and the password latch.
 
 use crate::net::{Network, Socket};
-use crate::quake::dialect::{Dialect, Quoting};
-use crate::quake::{self, Reply, packet};
-use crate::{Error, Game, Status, text};
+use crate::protocol::{Protocol, Reply};
+use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
 use std::net::Ipv6Addr;
@@ -19,8 +18,6 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long one status attempt waits for the reply, from its send.
-const STATUS_WAIT: Duration = Duration::from_millis(500);
 /// Status attempts stop once the next one could not end this long after the first send.
 const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -61,8 +58,9 @@ impl Client {
     /// `address` is an IP address or host name, with an optional port.
     /// Without a port the game's default port is used.
     /// A malformed address or password is reported by the first call that needs it.
-    /// A password must be printable ASCII without a space, `"`, `//` or `/*`.
+    /// A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
     /// Games on the Quake 3 engine also refuse `%`.
+    /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -100,11 +98,27 @@ impl Client {
     /// `Error::Timeout` means no complete reply was seen. The command may still have run.
     /// A reply whose last datagram arrives within 100 ms of the timeout is a `Timeout` too.
     /// `Error::Auth` means the server rejected the password, has none set, or the
-    /// password is empty. A rejected password latches the client and its clones:
+    /// password is empty. `command` also returns `Error::Auth` when the server
+    /// has banned the address, or when the address lacks the privilege to use RCON (GoldSrc).
+    /// A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
     /// The latch never clears. Make a new `Client` after the password is fixed.
-    /// A reply whose whole text is the server's rejection line also latches,
+    /// A GoldSrc server bans an address for good after five wrong passwords.
+    /// ReHLDS counts them per address and port, and gcon uses a new local port for
+    /// each exchange, so on ReHLDS gcon alone does not reach that limit.
+    /// Valve's closed build is unchecked and a NAT may keep one port, so the latch
+    /// still makes gcon send a rejected password only once.
+    /// A ban, a missing privilege, a missing server password or a stale challenge
+    /// (GoldSrc `Bad challenge.`) does not latch.
+    /// The next command asks the server again.
+    /// Output that looks like the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
+    /// For the Quake family that is a reply whose whole text is the line.
+    /// For GoldSrc it is a reply whose first datagram starts with the line
+    /// `Bad rcon_password.`. Such a rejection counts even if the reply then
+    /// times out or holds a broken datagram.
+    /// `Error::Protocol` means the server sent something unexpected, such as the
+    /// GoldSrc reject packet for a stale challenge. Nothing ran and nothing latches.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
@@ -112,31 +126,27 @@ impl Client {
     /// Once sent, the exchange runs to its end even if the future is dropped.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
         let (host, port) = self.target()?;
-        let dialect = self.dialect();
-        let command = encode_command(command)?;
-        let password = encode_password(dialect, &self.server.password)?;
-        if !packet::command_fits(dialect, &password, &command) {
-            return Err(Error::Invalid("command too long"));
-        }
+        let protocol = self.protocol();
+        let request = protocol.request(&self.server.password, command)?;
         self.check_latch()?;
 
         let deadline = self.timeout;
         let latched = self.latched.clone();
         let exchange = move |socket| async move {
-            let reply = quake::command(socket, dialect, &password, &command, deadline).await?;
+            let reply = protocol.command(socket, request, deadline).await?;
             match reply {
                 Reply::Text(text) => Ok(text),
                 Reply::BadPassword => {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
-                Reply::NoPassword => Err(Error::Auth),
+                Reply::Refused => Err(Error::Auth),
             }
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
         self.send_in_turn(host, port, || self.check_latch(), exchange)
             .await?
-            .1
+            .result
     }
 
     /// Server name, map, player limit and players, from the game's public query.
@@ -146,11 +156,17 @@ impl Client {
     /// result. They send nothing of their own.
     /// Each query attempt takes a turn with the commands and keeps the game's pacing.
     /// A silent server is asked again while the next attempt can end within 2 seconds
-    /// of the first send. Each attempt waits 500 ms for the reply.
+    /// of the first send. A Quake-family attempt waits 500 ms for the reply.
+    /// A GoldSrc query needs up to four round trips, so it gets the whole 2 seconds
+    /// and one attempt.
     /// So a call ends within 2 seconds of the first send, plus the time to open each
     /// socket, which the client's timeout bounds. Commands that queue between two
     /// attempts delay the later attempt further.
     /// `Error::Timeout` means no attempt got a reply.
+    /// `Error::Auth` means a GoldSrc server answered with text, such as its ban notice.
+    /// It is not asked again.
+    ///
+    /// GoldSrc servers report no ping and no variables.
     ///
     /// The query finishes even if every caller is dropped.
     pub async fn status(&self) -> Result<Status, Error> {
@@ -187,14 +203,15 @@ impl Client {
     /// Only `Timeout` is retried.
     async fn query_status(&self) -> Result<Status, Error> {
         let (host, port) = self.target()?;
-        let dialect = self.dialect();
+        let protocol = self.protocol();
         let pacing = self.server.game.profile().pacing;
+        let wait = protocol.status_wait();
         let mut first_send = None;
         loop {
-            let exchange = |socket| quake::status(socket, dialect, STATUS_WAIT);
-            let (sent_at, result) = self.send_in_turn(host, port, || Ok(()), exchange).await?;
-            let first_send = *first_send.get_or_insert(sent_at);
-            let next_ends = sent_at + pacing + STATUS_WAIT;
+            let exchange = |socket| protocol.status(socket, wait);
+            let Sent { at, result } = self.send_in_turn(host, port, || Ok(()), exchange).await?;
+            let first_send = *first_send.get_or_insert(at);
+            let next_ends = at + pacing + wait;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
                 return result;
             }
@@ -208,29 +225,17 @@ impl Client {
     /// That covers Quake 2 and QuakeWorld. Elite Force, Soldier of Fortune 2 and
     /// Medal of Honor get the same rule, because their quoting is unverified.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
-        // Quake 2 splits at every byte up to the space, so only printable ASCII
-        // stays one argument there. A control character or NUL breaks every engine.
-        let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
-        // Outside quotes the engines read `//` and `/*` as the start of a comment.
-        let comment = value.contains("//") || value.contains("/*");
-        match self.dialect().quoting {
-            Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
-                Ok(format!("\"{value}\""))
-            }
-            Quoting::Lost if !value.is_empty() && !comment && value.chars().all(unquoted) => {
-                Ok(value.to_string())
-            }
-            _ => Err(Error::Invalid("value cannot be quoted for this game")),
-        }
+        self.protocol().quote(value)
     }
 
-    /// Lines the server pushes on its own. Quake-family servers push nothing, so `next` never returns.
+    /// Lines the server pushes on its own. Quake-family and GoldSrc servers push nothing,
+    /// so `next` never returns.
     pub fn events(&self) -> Events {
         Events { _private: () }
     }
 
-    fn dialect(&self) -> &'static Dialect {
-        self.server.game.profile().dialect
+    fn protocol(&self) -> Protocol {
+        self.server.game.profile().protocol
     }
 
     /// The host and port to send to, or `Invalid` for a malformed address.
@@ -269,7 +274,7 @@ impl Client {
         port: u16,
         admit: impl FnOnce() -> Result<(), Error>,
         exchange: impl FnOnce(Socket) -> F,
-    ) -> Result<(Instant, Result<T, Error>), Error>
+    ) -> Result<Sent<T>, Error>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, Error>> + Send + 'static,
@@ -288,7 +293,12 @@ impl Client {
         *turn = Some(sent_at);
         let socket = match opened {
             Ok(socket) => socket,
-            Err(err) => return Ok((sent_at, Err(err))),
+            Err(err) => {
+                return Ok(Sent {
+                    at: sent_at,
+                    result: Err(err),
+                });
+            }
         };
         let exchange = exchange(socket);
         let task = tokio::spawn(async move {
@@ -297,8 +307,18 @@ impl Client {
             result
         });
         // A panic in the exchange is a bug in reply handling, not the caller's.
-        Ok((sent_at, task.await.unwrap_or(Err(Error::Protocol))))
+        Ok(Sent {
+            at: sent_at,
+            result: task.await.unwrap_or(Err(Error::Protocol)),
+        })
     }
+}
+
+/// What `send_in_turn` returns once an exchange ran.
+struct Sent<T> {
+    /// The time of the send, or of the failed open.
+    at: Instant,
+    result: Result<T, Error>,
 }
 
 impl fmt::Debug for Client {
@@ -308,34 +328,6 @@ impl fmt::Debug for Client {
             .field("address", &self.server.address)
             .finish()
     }
-}
-
-/// The command as the game's bytes, or why it cannot be sent.
-/// A line break ends the request line and a NUL truncates it, so control characters are refused.
-fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
-    if command.contains(char::is_control) {
-        return Err(Error::Invalid("command holds a control character"));
-    }
-    text::encode(command).ok_or(Error::Invalid(
-        "command holds a character the game cannot take",
-    ))
-}
-
-/// The password as the game's bytes. `Auth` if it is empty.
-/// Only a password the server reads back unchanged is sent, because a changed one
-/// would be rejected and latch the client. The server splits its arguments at
-/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
-/// 127 into `.` while reading the packet, and `%` where the dialect says so.
-fn encode_password(dialect: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
-    if password.is_empty() {
-        return Err(Error::Auth);
-    }
-    let kept =
-        |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && dialect.rewrites_percent);
-    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
-        return Err(Error::Invalid("password cannot be sent to this game"));
-    }
-    Ok(password.as_bytes().to_vec())
 }
 
 /// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
@@ -363,6 +355,8 @@ fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
     }
     let port = match port {
         None => default_port,
+        // `u16::from_str` accepts a leading `+`, so check the digits first.
+        Some(port) if !port.bytes().all(|b| b.is_ascii_digit()) => return None,
         Some(port) => port.parse().ok().filter(|&port| port != 0)?,
     };
     Some((host.to_string(), port))
@@ -376,7 +370,7 @@ pub struct Events {
 impl Events {
     /// The next pushed line.
     /// `None` once no line can ever arrive again.
-    /// Quake-family servers push nothing, so for them this never returns at all.
+    /// Quake-family and GoldSrc servers push nothing, so for them this never returns at all.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::pending().await
     }
@@ -390,7 +384,7 @@ pub enum Event {
     Line(String),
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quake"))]
 mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, Request, fake};
@@ -466,6 +460,7 @@ mod tests {
             "10.0.0.5:2796O",
             "host:0",
             "host:99999",
+            "host:+80",
             "a b",
             "host:",
             "[::1",
@@ -1026,5 +1021,249 @@ mod tests {
                 "{game:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "goldsrc"))]
+mod goldsrc_tests {
+    use super::*;
+    use crate::a2s;
+    use crate::goldsrc::fixtures::{BAN_NOTICE, C, CH, assert_lan_party, info, players, print};
+    use crate::goldsrc::packet::CHALLENGE_REQUEST;
+    use crate::net::fake::{FakeServer, Request, fake};
+    use tokio::time::sleep;
+
+    /// The datagram the client sends for `command` with the password `secret` and challenge 42.
+    fn rcon(command: &str) -> Vec<u8> {
+        [b"\xff\xff\xff\xffrcon 42 \"secret\" ", command.as_bytes()].concat()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn client_with(address: &str, password: &str) -> (Client, FakeServer) {
+        let (net, server) = fake();
+        let client = Client::new(Game::CounterStrike16, address, password).with_network(net);
+        (client, server)
+    }
+
+    fn client() -> (Client, FakeServer) {
+        client_with("10.0.0.5", "secret")
+    }
+
+    /// Answers the next challenge request with `C` and the rcon request with `reply`.
+    /// Returns both requests.
+    async fn serve(server: &mut FakeServer, reply: &[u8]) -> (Request, Request) {
+        let challenge = server.request().await;
+        assert_eq!(challenge.bytes, CHALLENGE_REQUEST);
+        challenge.reply(C);
+        let rcon = server.request().await;
+        rcon.reply(reply);
+        (challenge, rcon)
+    }
+
+    /// Runs `command` and answers it with `reply`.
+    async fn answered(
+        client: &Client,
+        server: &mut FakeServer,
+        command: &str,
+        reply: &[u8],
+    ) -> (Result<String, Error>, Request, Request) {
+        let (result, (challenge, rcon)) =
+            tokio::join!(client.command(command), serve(server, reply));
+        (result, challenge, rcon)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_command_round_trip() {
+        let (client, mut server) = client();
+        let (result, _, sent) = answered(&client, &mut server, "status", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+        assert_eq!(sent.bytes, rcon("status"));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_default_port_is_27015() {
+        let (client, mut server) = client();
+        let (_, challenge, _) = answered(&client, &mut server, "status", &print("")).await;
+        assert_eq!(
+            (challenge.host.as_str(), challenge.port),
+            ("10.0.0.5", 27015)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_bad_password_latches() {
+        let (client, mut server) = client();
+        let bad = print("Bad rcon_password.\n");
+        let (result, _, _) = answered(&client, &mut server, "a", &bad).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_bad_password_near_the_deadline_latches() {
+        let (client, mut server) = client();
+        let client = client.with_timeout(ms(100));
+        let (result, ()) = tokio::join!(client.command("a"), async {
+            let challenge = server.request().await;
+            challenge.reply(C);
+            let rcon = server.request().await;
+            sleep(ms(50)).await;
+            rcon.reply(&print("Bad rcon_password.\n"));
+        });
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_refusals_do_not_latch() {
+        let (client, mut server) = client();
+        for text in [
+            "Bad rcon_password.\nNo password set for this server.\n",
+            "Bad rcon_password.\nNo privilege.\n",
+            "You have been banned from this server.\n",
+        ] {
+            let (result, _, _) = answered(&client, &mut server, "a", &print(text)).await;
+            assert_eq!(result, Err(Error::Auth), "{text:?}");
+            let (result, _, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
+            assert_eq!(result, Ok("ok\n".into()), "{text:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_ban_at_the_challenge_does_not_latch() {
+        let (client, mut server) = client();
+        let (result, ()) = tokio::join!(client.command("a"), async {
+            let challenge = server.request().await;
+            assert_eq!(challenge.bytes, CHALLENGE_REQUEST);
+            challenge.reply(BAN_NOTICE);
+        });
+        assert_eq!(result, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        let (result, _, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_exchanges_are_1500_ms_apart() {
+        let (client, mut server) = client();
+        let calls: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|command| {
+                let client = client.clone();
+                tokio::spawn(async move { client.command(command).await })
+            })
+            .collect();
+        let (a, _) = serve(&mut server, &print("")).await;
+        let (b, _) = serve(&mut server, &print("")).await;
+        assert_eq!(b.at - a.at, ms(1500));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_invalid_input_sends_nothing() {
+        // The longest command for `secret` fills the 515-byte datagram with a 10-digit challenge.
+        let too_long = "x".repeat(515 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
+        for (password, command) in [
+            ("a\"b", "status"),
+            ("secret", "a\nb"),
+            ("secret", &too_long),
+        ] {
+            let (client, mut server) = client_with("10.0.0.5", password);
+            assert!(
+                matches!(client.command(command).await, Err(Error::Invalid(_))),
+                "{password:?} {command:?}"
+            );
+            assert!(server.try_request().is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_empty_password_sends_nothing() {
+        let (client, mut server) = client_with("10.0.0.5", "");
+        assert_eq!(client.command("a").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        assert!(!client.latched.load(Ordering::Relaxed));
+    }
+
+    fn spawn_status(client: &Client) -> tokio::task::JoinHandle<Result<Status, Error>> {
+        let client = client.clone();
+        tokio::spawn(async move { client.status().await })
+    }
+
+    /// Answers the info and players requests of one status query.
+    async fn serve_status(server: &mut FakeServer) {
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(None));
+        request.reply(&info());
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request.reply(&players());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_round_trip() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_works_when_latched() {
+        let (client, mut server) = client();
+        let bad = print("Bad rcon_password.\n");
+        let (result, _, _) = answered(&client, &mut server, "a", &bad).await;
+        assert_eq!(result, Err(Error::Auth));
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_silent_server_gets_one_status_query() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        assert_eq!(a.bytes, a2s::info_request(None));
+        assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - a.at, ms(2000));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_survives_four_slow_round_trips() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let replies = [CH, &info(), CH, &players()];
+        for reply in replies {
+            let request = server.request().await;
+            sleep_until(request.at + ms(450)).await;
+            request.reply(reply);
+        }
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_banned_status_is_auth_and_not_retried() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        server.request().await.reply(BAN_NOTICE);
+        assert_eq!(call.await.unwrap(), Err(Error::Auth));
+        sleep(ms(5000)).await;
+        assert!(server.try_request().is_none());
+    }
+
+    #[test]
+    fn goldsrc_quote() {
+        let client = Client::new(Game::CounterStrike16, "h", "p");
+        assert_eq!(client.quote("a b"), Ok("\"a b\"".into()));
     }
 }

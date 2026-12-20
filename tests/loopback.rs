@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! The client against a scripted server on real UDP sockets, in real time.
+//! The Quake client against a scripted server on real UDP sockets, in real time.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

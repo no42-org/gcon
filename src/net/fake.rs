@@ -26,6 +26,7 @@ pub(crate) fn fake() -> (Network, FakeServer) {
         }),
         FakeServer {
             requests,
+            #[cfg(feature = "quake")]
             open_delay,
         },
     )
@@ -89,11 +90,14 @@ impl FakeSocket {
 
 pub(crate) struct FakeServer {
     requests: mpsc::UnboundedReceiver<Request>,
+    /// Only the Quake client tests make opens slow.
+    #[cfg(feature = "quake")]
     open_delay: Arc<std::sync::Mutex<Duration>>,
 }
 
 impl FakeServer {
     /// Makes every later `open` on the client network take `delay`. Starts at zero.
+    #[cfg(feature = "quake")]
     pub(crate) fn set_open_delay(&self, delay: Duration) {
         *self.open_delay.lock().unwrap() = delay;
     }

@@ -14,6 +14,8 @@ pub enum Error {
     /// The command may still have run.
     Timeout,
     /// The server rejected the password, has none set, or the client has no password.
+    /// A GoldSrc server also gives it for a banned address, an address without
+    /// the RCON privilege, and the ban notice in answer to a status query.
     Auth,
     /// A reply arrived that cannot be decoded.
     Protocol,

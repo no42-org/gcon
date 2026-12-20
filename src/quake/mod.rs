@@ -8,29 +8,67 @@ pub(crate) mod packet;
 pub(crate) mod status;
 
 use crate::net::Socket;
-use crate::quake::dialect::Dialect;
+use crate::protocol::{Reply, Request};
+use crate::quake::dialect::{Dialect, Quoting};
+use crate::reply::{self, Collected, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
 
-/// Silence that ends an RCON reply. The protocol does not mark the last datagram.
-pub(crate) const QUIET: Duration = Duration::from_millis(100);
-/// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
-const MAX_REPLY: usize = 1 << 20;
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Reply {
-    Text(String),
-    BadPassword,
-    NoPassword,
+/// The command and password as the game's bytes, or why they cannot be sent.
+/// Checks the command, then the password, then the datagram length.
+pub(crate) fn request(d: &Dialect, password: &str, command: &str) -> Result<Request, Error> {
+    let command = encode_command(command)?;
+    let password = encode_password(d, password)?;
+    if !packet::command_fits(d, &password, &command) {
+        return Err(Error::Invalid("command too long"));
+    }
+    Ok(Request { password, command })
 }
 
-/// The next datagram, or `None` if none arrives before `at`.
-async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error> {
-    match timeout_at(at, socket.recv()).await {
-        Ok(datagram) => datagram.map(Some),
-        Err(_) => Ok(None),
+/// The command as the game's bytes, or why it cannot be sent.
+/// A line break ends the request line and a NUL truncates it, so control characters are refused.
+fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
+    if command.contains(char::is_control) {
+        return Err(Error::Invalid("command holds a control character"));
+    }
+    text::encode(command).ok_or(Error::Invalid(
+        "command holds a character the game cannot take",
+    ))
+}
+
+/// The password as the game's bytes. `Auth` if it is empty.
+/// Only a password the server reads back unchanged is sent, because a changed one
+/// would be rejected and latch the client. The server splits its arguments at
+/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
+/// 127 into `.` while reading the packet, and `%` where the dialect says so.
+fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
+    if password.is_empty() {
+        return Err(Error::Auth);
+    }
+    let kept = |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && d.rewrites_percent);
+    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
+        return Err(Error::Invalid("password cannot be sent to this game"));
+    }
+    Ok(password.as_bytes().to_vec())
+}
+
+/// Quotes `value` as one console argument. Games that drop quotes get the value
+/// unchanged, so a value that would split or change the command is `Error::Invalid`.
+pub(crate) fn quote(d: &Dialect, value: &str) -> Result<String, Error> {
+    // Quake 2 splits at every byte up to the space, so only printable ASCII
+    // stays one argument there. A control character or NUL breaks every engine.
+    let unquoted = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | ';' | '$');
+    // Outside quotes the engines read `//` and `/*` as the start of a comment.
+    let comment = value.contains("//") || value.contains("/*");
+    match d.quoting {
+        Quoting::Kept if !value.contains(|c: char| c == '"' || c.is_control()) => {
+            Ok(format!("\"{value}\""))
+        }
+        Quoting::Lost if !value.is_empty() && !comment && value.chars().all(unquoted) => {
+            Ok(value.to_string())
+        }
+        _ => Err(Error::Invalid("value cannot be quoted for this game")),
     }
 }
 
@@ -38,40 +76,26 @@ async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error>
 /// Waits up to `deadline` after the send for the first datagram.
 /// The reply ends when no datagram arrives for `QUIET`.
 /// `Error::Timeout` if nothing arrives, or if datagrams keep arriving until `deadline`.
-/// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds `MAX_REPLY`.
+/// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds 1 MiB.
 pub(crate) async fn command(
     socket: Socket,
     d: &Dialect,
-    password: &[u8],
-    command: &[u8],
+    request: Request,
     deadline: Duration,
 ) -> Result<Reply, Error> {
-    socket.send(&packet::command(d, password, command)).await?;
-    // A huge timeout such as `Duration::MAX` overflows `Instant`, so it means "about never".
-    let now = Instant::now();
-    let deadline_at = now
-        .checked_add(deadline)
-        .unwrap_or(now + Duration::from_secs(30 * 365 * 24 * 3600));
-
-    let mut bytes = Vec::new();
-    let mut next_by = deadline_at;
-    loop {
-        match recv_by(&socket, next_by).await? {
-            Some(datagram) => {
-                bytes.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
-                if bytes.len() > MAX_REPLY {
-                    return Err(Error::Protocol);
-                }
-                next_by = (Instant::now() + QUIET).min(deadline_at);
-            }
-            // `next_by` is below the deadline only after a datagram, so this
-            // is the quiet period ending the reply. At the deadline the reply
-            // is still running, or never began.
-            None if next_by < deadline_at => break,
-            None => return Err(Error::Timeout),
-        }
-    }
-    Ok(classify(d, text::decode(&bytes)))
+    socket
+        .send(&packet::command(d, &request.password, &request.command))
+        .await?;
+    let by = reply::deadline_at(deadline);
+    let collected = reply::collect(&socket, by, |datagram, so_far| {
+        so_far.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
+        Ok(None)
+    })
+    .await?;
+    Ok(match collected {
+        Collected::Text(bytes) => classify(d, text::decode(&bytes)),
+        Collected::Done(reply) => reply,
+    })
 }
 
 /// The reply text, with the two fixed password rejections told apart.
@@ -79,7 +103,7 @@ fn classify(d: &Dialect, text: String) -> Reply {
     if text == d.bad_password {
         Reply::BadPassword
     } else if d.no_password == Some(text.as_str()) {
-        Reply::NoPassword
+        Reply::Refused
     } else {
         Reply::Text(text)
     }
@@ -88,10 +112,9 @@ fn classify(d: &Dialect, text: String) -> Reply {
 /// Sends one status query on `socket` and waits up to `wait` for the reply datagram.
 /// Closes the socket on return.
 pub(crate) async fn status(socket: Socket, d: &Dialect, wait: Duration) -> Result<Status, Error> {
+    let by = reply::deadline_at(wait);
     socket.send(&packet::status(d)).await?;
-    let datagram = recv_by(&socket, Instant::now() + wait)
-        .await?
-        .ok_or(Error::Timeout)?;
+    let datagram = recv_by(&socket, by).await?.ok_or(Error::Timeout)?;
     status::parse(d, packet::payload(d.status_header, &datagram)?)
 }
 
@@ -100,7 +123,9 @@ mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, fake};
     use crate::quake::dialect::{QUAKE2, QUAKE3, QUAKEWORLD};
+    use crate::reply::QUIET;
     use tokio::task::JoinHandle;
+    use tokio::time::Instant;
     use tokio::time::sleep;
 
     const P: &[u8] = b"\xff\xff\xff\xffprint\n";
@@ -119,7 +144,11 @@ mod tests {
         let (net, server) = fake();
         let task = tokio::spawn(async move {
             let socket = net.open("h", 1).await?;
-            command(socket, d, b"secret", b"status", ms(deadline_ms)).await
+            let request = Request {
+                password: b"secret".to_vec(),
+                command: b"status".to_vec(),
+            };
+            command(socket, d, request, ms(deadline_ms)).await
         });
         (task, server)
     }
@@ -237,7 +266,7 @@ mod tests {
     async fn no_password() {
         assert_eq!(
             single(&QUAKE3, &print("No rconpassword set on the server.\n")).await,
-            Ok(Reply::NoPassword)
+            Ok(Reply::Refused)
         );
     }
 

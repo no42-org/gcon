@@ -7,11 +7,32 @@ license = "MIT"
 description = "RCON client library for retro game servers"
 
 [features]
-default = ["quake"]
+default = ["quake", "goldsrc"]
 quake = []
+goldsrc = []
 
 [dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+# Scripted Quake servers on real UDP sockets.
+[[test]]
+name = "loopback"
+required-features = ["quake"]
+
+# Scripted GoldSrc servers on real UDP sockets.
+[[test]]
+name = "goldsrc_loopback"
+required-features = ["goldsrc"]
+
+# A real OpenArena server.
+[[test]]
+name = "openarena"
+required-features = ["quake"]
+
+# A real HLDS server.
+[[test]]
+name = "hlds"
+required-features = ["goldsrc"]
