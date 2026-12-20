@@ -127,7 +127,8 @@ impl Client {
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
         self.send_in_turn(host, port, || self.check_latch(), exchange)
-            .await
+            .await?
+            .1
     }
 
     /// Server name, map, player limit and players, from the game's public query.
@@ -182,15 +183,8 @@ impl Client {
         let pacing = self.server.game.profile().pacing;
         let mut first_send = None;
         loop {
-            let mut sent_at = None;
-            let exchange = |socket| {
-                sent_at = Some(Instant::now());
-                quake::status(socket, dialect, STATUS_WAIT)
-            };
-            let result = self.send_in_turn(host, port, || Ok(()), exchange).await;
-            // An attempt whose socket did not open counts as sent when it failed,
-            // as it does for pacing.
-            let sent_at = sent_at.unwrap_or_else(Instant::now);
+            let exchange = |socket| quake::status(socket, dialect, STATUS_WAIT);
+            let (sent_at, result) = self.send_in_turn(host, port, || Ok(()), exchange).await?;
             let first_send = *first_send.get_or_insert(sent_at);
             let next_ends = sent_at + pacing + STATUS_WAIT;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
@@ -251,16 +245,19 @@ impl Client {
     /// Then opens the socket, which resolves the host name. An open that takes longer
     /// than the client's timeout is `Error::Timeout`.
     /// A failed open counts as a send for pacing, so the next call waits one gap after it.
-    /// Dropping the returned future up to here, or any error so far, sends nothing.
+    /// Dropping the returned future up to here sends nothing.
     /// `exchange` then runs in a task of its own that keeps the turn until it ends,
     /// so it finishes even if the returned future is dropped.
+    ///
+    /// The outer error is the one from `admit`. Otherwise returns the time of the send,
+    /// or of the failed open, with the result of the open and the exchange.
     async fn send_in_turn<T, F>(
         &self,
         host: &str,
         port: u16,
         admit: impl FnOnce() -> Result<(), Error>,
         exchange: impl FnOnce(Socket) -> F,
-    ) -> Result<T, Error>
+    ) -> Result<(Instant, Result<T, Error>), Error>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, Error>> + Send + 'static,
@@ -275,8 +272,12 @@ impl Client {
             .unwrap_or(Err(Error::Timeout));
         // The exchange sends at once on an open socket, so this is the time of the send.
         // A failed open is stamped too, so retries of an unresolvable host keep the gap.
-        *turn = Some(Instant::now());
-        let socket = opened?;
+        let sent_at = Instant::now();
+        *turn = Some(sent_at);
+        let socket = match opened {
+            Ok(socket) => socket,
+            Err(err) => return Ok((sent_at, Err(err))),
+        };
         let exchange = exchange(socket);
         let task = tokio::spawn(async move {
             let result = exchange.await;
@@ -284,7 +285,7 @@ impl Client {
             result
         });
         // A panic in the exchange is a bug in reply handling, not the caller's.
-        task.await.unwrap_or(Err(Error::Protocol))
+        Ok((sent_at, task.await.unwrap_or(Err(Error::Protocol))))
     }
 }
 
