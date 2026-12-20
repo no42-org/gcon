@@ -12,6 +12,7 @@
 pub(crate) mod fake;
 
 use crate::Error;
+use std::net::SocketAddr;
 use tokio::net::{UdpSocket, lookup_host};
 
 #[derive(Clone)]
@@ -28,18 +29,7 @@ impl Network {
     pub(crate) async fn open(&self, host: &str, port: u16) -> Result<Socket, Error> {
         match self {
             Network::Udp => {
-                // Any resolver failure means the name is unusable, so it is a timeout.
-                let addrs: Vec<_> = lookup_host((host, port))
-                    .await
-                    .map_err(|_| Error::Timeout)?
-                    .collect();
-                // Most engines in scope listen on IPv4 only, while names such as
-                // `localhost` often resolve to IPv6 first.
-                let addr = *addrs
-                    .iter()
-                    .find(|addr| addr.is_ipv4())
-                    .or(addrs.first())
-                    .ok_or(Error::Timeout)?;
+                let addr = resolve(host, port).await?;
                 let local = if addr.is_ipv4() {
                     "0.0.0.0:0"
                 } else {
@@ -53,6 +43,24 @@ impl Network {
             Network::Fake(network) => Ok(Socket::Fake(network.open(host, port).await)),
         }
     }
+}
+
+/// The address of `host:port`, preferring the first IPv4 address of the name.
+/// A name that does not resolve is `Error::Timeout`.
+async fn resolve(host: &str, port: u16) -> Result<SocketAddr, Error> {
+    // Any resolver failure means the name is unusable, so it is a timeout.
+    let addrs: Vec<_> = lookup_host((host, port))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .collect();
+    // Most engines in scope listen on IPv4 only, while names such as
+    // `localhost` often resolve to IPv6 first.
+    addrs
+        .iter()
+        .find(|addr| addr.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or(Error::Timeout)
 }
 
 pub(crate) enum Socket {
