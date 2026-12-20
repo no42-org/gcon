@@ -1,7 +1,7 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
 # SPDX-License-Identifier: MIT
 
-.PHONY: build test check integration hlds
+.PHONY: build test check msrv integration hlds
 
 build:
 	cargo build --all-targets
@@ -15,6 +15,11 @@ check:
 	cargo check --no-default-features --features quake
 	cargo check --no-default-features --features goldsrc
 	cargo test
+
+# The crate builds on its declared rust-version.
+msrv:
+	rustup toolchain install 1.85 --profile minimal
+	cargo +1.85 check --all-targets
 
 # The server rate limits one source address, so the tests run one at a time.
 integration:

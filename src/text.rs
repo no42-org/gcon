@@ -25,6 +25,8 @@ pub(crate) fn encode(text: &str) -> Option<Vec<u8>> {
 
 /// Removes color codes from game text.
 /// A code is a `^` followed by an ASCII letter or digit. Both characters are dropped.
+/// This is ioquake3's rule. Quake III Arena 1.32 and Return to Castle Wolfenstein
+/// treat `^` plus any character as a code, so they can leave or strip more than this does.
 pub fn strip_colors(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();

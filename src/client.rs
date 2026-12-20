@@ -344,6 +344,8 @@ fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
     }
     let port = match port {
         None => default_port,
+        // `u16::from_str` accepts a leading `+`, so check the digits first.
+        Some(port) if !port.bytes().all(|b| b.is_ascii_digit()) => return None,
         Some(port) => port.parse().ok().filter(|&port| port != 0)?,
     };
     Some((host.to_string(), port))
@@ -447,6 +449,7 @@ mod tests {
             "10.0.0.5:2796O",
             "host:0",
             "host:99999",
+            "host:+80",
             "a b",
             "host:",
             "[::1",
