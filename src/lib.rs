@@ -8,6 +8,8 @@
 #[cfg(not(any(feature = "quake", feature = "goldsrc")))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
 
+#[cfg(feature = "goldsrc")]
+mod a2s;
 mod client;
 mod error;
 mod game;

@@ -10,9 +10,7 @@ pub(crate) fn decode(bytes: &[u8]) -> String {
 }
 
 /// Decodes UTF-8 text. Invalid bytes become U+FFFD. Never fails.
-// Task 3 removes this allow, when the GoldSrc status parser calls it.
 #[cfg(feature = "goldsrc")]
-#[allow(dead_code)]
 pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
