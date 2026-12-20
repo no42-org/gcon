@@ -8,7 +8,7 @@ GoldSrc, Source and BattlEye are planned.
 
 ## Run a command and read the status
 
-```rust
+```rust,no_run
 use gcon::{Client, Game};
 
 #[tokio::main]
@@ -104,7 +104,7 @@ make integration
 
 The test run prints:
 
-```
+```text
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 

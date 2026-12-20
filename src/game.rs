@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::quake::dialect::{Dialect, JEDI, MOHAA, QUAKE2, QUAKE3, QUAKEWORLD};
 
-/// A game server family gcon can talk to.
+/// A game whose servers gcon can talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Game {
@@ -52,7 +52,8 @@ impl Game {
             Game::JediAcademy => (29070, QUAKE3_PACING, &JEDI),
             Game::SoldierOfFortune2 => (20100, QUAKE3_PACING, &QUAKE3),
             Game::CallOfDuty | Game::CallOfDutyUnitedOffensive => (28960, QUAKE3_PACING, &QUAKE3),
-            Game::MedalOfHonorAlliedAssault => (12203, DEFAULT_PACING, &MOHAA),
+            // Untested, so it gets the stricter Quake 3 gap.
+            Game::MedalOfHonorAlliedAssault => (12203, QUAKE3_PACING, &MOHAA),
             Game::Quake2 => (27910, DEFAULT_PACING, &QUAKE2),
             Game::QuakeWorld => (27500, DEFAULT_PACING, &QUAKEWORLD),
             Game::Quake3
@@ -89,6 +90,10 @@ mod tests {
             &QUAKEWORLD
         ));
         assert_eq!(Game::Quake2.profile().pacing, Duration::from_millis(600));
+        assert_eq!(
+            Game::MedalOfHonorAlliedAssault.profile().pacing,
+            Duration::from_millis(1000)
+        );
         let jedi = Game::JediAcademy.profile().dialect;
         assert!(std::ptr::eq(jedi, &JEDI));
         assert_eq!(jedi.no_password, Some("No rconpassword set.\n"));

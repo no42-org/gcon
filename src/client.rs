@@ -90,10 +90,13 @@ impl Client {
         Client { network, ..self }
     }
 
-    /// Runs one console command and returns its complete output.
+    /// Runs one console command and returns its output.
     ///
+    /// The protocol does not mark the end of a reply, so the output ends after 100 ms
+    /// without a datagram. Output that pauses longer is cut, and the call still returns `Ok`.
     /// The command is sent at most once and never retried.
     /// `Error::Timeout` means no complete reply was seen. The command may still have run.
+    /// A reply whose last datagram arrives within 100 ms of the timeout is a `Timeout` too.
     /// `Error::Auth` means the server rejected the password, has none set, or the
     /// password is empty. A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
@@ -362,7 +365,9 @@ pub struct Events {
 }
 
 impl Events {
-    /// The next pushed line. Quake-family servers push nothing, so this never returns for them.
+    /// The next pushed line.
+    /// `None` once no line can ever arrive again.
+    /// Quake-family servers push nothing, so for them this never returns at all.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::pending().await
     }

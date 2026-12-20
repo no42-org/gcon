@@ -267,6 +267,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn reply_ending_near_the_deadline_is_a_timeout() {
+        let (task, mut server) = run(&QUAKE3, 5000);
+        let request = server.request().await;
+        sleep(ms(4950)).await;
+        request.reply(&print("late\n"));
+        assert_eq!(task.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - request.at, ms(5000));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn reply_above_one_mib_is_refused() {
         let (task, mut server) = run(&QUAKE3, 5000);
         let request = server.request().await;

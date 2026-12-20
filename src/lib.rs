@@ -3,10 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! RCON client library for retro game servers.
-//!
-//! Each protocol family lives behind a Cargo feature.
-//! The `quake` feature is enabled by default.
+#![doc = include_str!("../README.md")]
 
 #[cfg(not(feature = "quake"))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
