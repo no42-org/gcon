@@ -57,6 +57,8 @@ impl From<std::io::Error> for Error {
         match err.kind() {
             ErrorKind::ConnectionRefused
             | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
             | ErrorKind::HostUnreachable
             | ErrorKind::NetworkUnreachable
             | ErrorKind::NetworkDown => Error::Timeout,
@@ -70,11 +72,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refused_reset_and_unreachable_are_timeouts() {
+    fn refused_reset_closed_and_unreachable_are_timeouts() {
         use std::io::ErrorKind::*;
         for kind in [
             ConnectionRefused,
             ConnectionReset,
+            ConnectionAborted,
+            BrokenPipe,
             HostUnreachable,
             NetworkUnreachable,
             NetworkDown,

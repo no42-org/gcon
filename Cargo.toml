@@ -7,12 +7,13 @@ license = "MIT"
 description = "RCON client library for retro game servers"
 
 [features]
-default = ["quake", "goldsrc"]
+default = ["quake", "goldsrc", "source"]
 quake = []
 goldsrc = []
+source = []
 
 [dependencies]
-tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "io-util"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

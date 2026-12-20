@@ -7,12 +7,17 @@
 //!
 //! Every exchange with a server uses its own [`Socket`] on a fresh local port.
 //! Dropping the socket closes the port, so a late datagram is discarded.
+//! A TCP session holds one [`Stream`] instead. Dropping it closes the connection.
 
 #[cfg(test)]
 pub(crate) mod fake;
 
 use crate::Error;
 use std::net::SocketAddr;
+#[cfg(feature = "source")]
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "source")]
+use tokio::net::TcpStream;
 use tokio::net::{UdpSocket, lookup_host};
 
 #[derive(Clone)]
@@ -41,6 +46,24 @@ impl Network {
             }
             #[cfg(test)]
             Network::Fake(network) => Ok(Socket::Fake(network.open(host, port).await)),
+        }
+    }
+
+    /// A TCP connection to `host:port`. Resolves the host name and prefers its first IPv4 address.
+    /// A name that does not resolve, and a refused or unreachable server, are `Error::Timeout`.
+    // Nothing connects until the Source session arrives in Task 6, which removes this allow.
+    #[cfg(feature = "source")]
+    #[allow(dead_code)]
+    pub(crate) async fn connect(&self, host: &str, port: u16) -> Result<Stream, Error> {
+        match self {
+            Network::Udp => {
+                let stream = TcpStream::connect(resolve(host, port).await?).await?;
+                // Commands are small and the session waits for each answer.
+                stream.set_nodelay(true)?;
+                Ok(Stream::Tcp(stream))
+            }
+            #[cfg(test)]
+            Network::Fake(network) => Ok(Stream::Fake(network.connect(host, port).await?)),
         }
     }
 }
@@ -95,6 +118,72 @@ impl Socket {
             Socket::Fake(socket) => Ok(socket.recv().await),
         }
     }
+}
+
+/// One TCP connection to a server. Dropping it closes the connection.
+// Nothing connects until the Source session arrives in Task 6, which removes this allow.
+#[cfg(feature = "source")]
+#[allow(dead_code)]
+pub(crate) enum Stream {
+    Tcp(TcpStream),
+    #[cfg(test)]
+    Fake(fake::FakeStream),
+}
+
+#[cfg(feature = "source")]
+#[allow(dead_code)] // Task 6 removes this allow.
+impl Stream {
+    /// Sends all of `bytes`. A connection the server closed or reset is `Error::Timeout`.
+    pub(crate) async fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        match self {
+            Stream::Tcp(stream) => Ok(stream.write_all(bytes).await?),
+            #[cfg(test)]
+            Stream::Fake(stream) => stream.send(bytes),
+        }
+    }
+
+    /// The next bytes from the server, at least one.
+    /// `Ok(None)` once the server has closed or reset the connection.
+    pub(crate) async fn recv(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        match self {
+            Stream::Tcp(stream) => {
+                let mut buf = vec![0u8; 4096];
+                match stream.read(&mut buf).await {
+                    Ok(0) => Ok(None),
+                    Ok(n) => {
+                        buf.truncate(n);
+                        Ok(Some(buf))
+                    }
+                    Err(err) if is_closed_by_peer(&err) => Ok(None),
+                    Err(err) => Err(err.into()),
+                }
+            }
+            #[cfg(test)]
+            Stream::Fake(stream) => Ok(stream.recv().await),
+        }
+    }
+
+    /// Whether the connection can carry a new exchange: still open, and nothing unread.
+    /// Does not wait, so it sees only what the runtime has already noticed.
+    /// A close that happened a moment ago can go unseen.
+    pub(crate) fn is_idle(&mut self) -> bool {
+        match self {
+            // A byte that arrives is consumed here, which is fine: the connection is then
+            // not idle, and the caller discards it.
+            Stream::Tcp(stream) => matches!(
+                stream.try_read(&mut [0u8; 1]),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock
+            ),
+            #[cfg(test)]
+            Stream::Fake(stream) => stream.is_idle(),
+        }
+    }
+}
+
+#[cfg(feature = "source")]
+fn is_closed_by_peer(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(err.kind(), ConnectionReset | ConnectionAborted | BrokenPipe)
 }
 
 #[cfg(test)]
@@ -158,6 +247,152 @@ mod tests {
     async fn unresolvable_host_is_a_timeout() {
         assert!(matches!(
             Network::Udp.open("no-such-host.invalid", 27960).await,
+            Err(Error::Timeout)
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+mod stream_tests {
+    use super::fake::fake;
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test(start_paused = true)]
+    async fn fake_stream_round_trip() {
+        let (net, mut server) = fake();
+        let mut stream = net.connect("10.0.0.5", 27015).await.unwrap();
+        stream.send(b"ab").await.unwrap();
+        let mut connection = server.connection().await;
+        assert_eq!(
+            (connection.host.as_str(), connection.port),
+            ("10.0.0.5", 27015)
+        );
+        assert_eq!(connection.received().await.bytes, b"ab");
+        assert!(connection.send(b"cd"));
+        assert_eq!(stream.recv().await.unwrap(), Some(b"cd".to_vec()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fake_stream_keeps_the_read_boundaries() {
+        let (net, mut server) = fake();
+        let mut stream = net.connect("h", 1).await.unwrap();
+        let connection = server.connection().await;
+        connection.send(b"a");
+        connection.send(b"b");
+        assert_eq!(stream.recv().await.unwrap(), Some(b"a".to_vec()));
+        assert_eq!(stream.recv().await.unwrap(), Some(b"b".to_vec()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_by_the_server_reads_none() {
+        let (net, mut server) = fake();
+        let mut stream = net.connect("h", 1).await.unwrap();
+        server.connection().await.close();
+        assert_eq!(stream.recv().await.unwrap(), None);
+        assert_eq!(stream.recv().await.unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_after_the_server_closed_is_a_timeout() {
+        let (net, mut server) = fake();
+        let mut stream = net.connect("h", 1).await.unwrap();
+        server.connection().await.close();
+        assert_eq!(stream.send(b"x").await, Err(Error::Timeout));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_means_open_and_nothing_unread() {
+        let (net, mut server) = fake();
+        let mut stream = net.connect("h", 1).await.unwrap();
+        let connection = server.connection().await;
+        assert!(stream.is_idle());
+        connection.send(b"x");
+        assert!(!stream.is_idle());
+        // The unread bytes stay readable.
+        assert_eq!(stream.recv().await.unwrap(), Some(b"x".to_vec()));
+        assert!(stream.is_idle());
+        connection.close();
+        assert!(!stream.is_idle());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_stream_closes_it() {
+        let (net, mut server) = fake();
+        let stream = net.connect("h", 1).await.unwrap();
+        let connection = server.connection().await;
+        assert!(!connection.is_closed());
+        drop(stream);
+        assert!(connection.is_closed());
+        assert!(!connection.send(b"late"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_connection_is_a_timeout() {
+        let (net, mut server) = fake();
+        server.refuse_connections();
+        assert!(matches!(net.connect("h", 1).await, Err(Error::Timeout)));
+        assert!(server.try_connection().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_connect_waits_for_the_open_delay() {
+        let (net, mut server) = fake();
+        server.set_open_delay(Duration::from_secs(3));
+        let start = tokio::time::Instant::now();
+        net.connect("h", 1).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        assert!(server.try_connection().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "within an hour")]
+    async fn fake_server_gives_up_on_a_connection_nobody_opens() {
+        let (_net, mut server) = fake();
+        server.connection().await;
+    }
+
+    /// Polls `is_idle` until it equals `want`, for at most 2 s.
+    async fn idle_becomes(stream: &mut Stream, want: bool) -> bool {
+        for _ in 0..200 {
+            if stream.is_idle() == want {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn tcp_stream_round_trip_close_and_refusal() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut stream = Network::Udp.connect("127.0.0.1", port).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+
+        stream.send(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        server.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+        server.write_all(b"pong").await.unwrap();
+        assert_eq!(stream.recv().await.unwrap(), Some(b"pong".to_vec()));
+        assert!(stream.is_idle());
+
+        server.write_all(b"more").await.unwrap();
+        assert!(idle_becomes(&mut stream, false).await);
+        drop(server);
+        // The close follows whatever bytes are left. `is_idle` may have taken the first.
+        while stream.recv().await.unwrap().is_some() {}
+        assert_eq!(stream.recv().await.unwrap(), None);
+        assert!(idle_becomes(&mut stream, false).await);
+
+        let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let free = unused.local_addr().unwrap().port();
+        drop(unused);
+        assert!(matches!(
+            Network::Udp.connect("127.0.0.1", free).await,
             Err(Error::Timeout)
         ));
     }
