@@ -5,7 +5,7 @@
 
 use crate::error::Error;
 use crate::status::Player;
-use crate::text::decode_utf8;
+use crate::text::{decode_utf8, without_trailing_nuls};
 
 /// The 4 bytes a server sends to ask the client to repeat a request with them.
 pub(crate) type Challenge = [u8; 4];
@@ -61,9 +61,7 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Answer, Error> {
         b'I' => cur.u8().and_then(|_protocol| cur.info(2)),
         b'm' => cur.string().and_then(|_address| cur.info(0)),
         b'D' => cur.players(),
-        b'l' => Some(Answer::Print(decode_utf8(
-            &rest[..rest.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)],
-        ))),
+        b'l' => Some(Answer::Print(decode_utf8(without_trailing_nuls(rest)))),
         _ => None,
     };
     answer.ok_or(Error::Protocol)

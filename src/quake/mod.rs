@@ -82,11 +82,12 @@ pub(crate) fn quote(d: &Dialect, value: &str) -> Result<String, Error> {
 pub(crate) async fn command(
     socket: Socket,
     d: &Dialect,
-    password: &[u8],
-    command: &[u8],
+    request: Request,
     deadline: Duration,
 ) -> Result<Reply, Error> {
-    socket.send(&packet::command(d, password, command)).await?;
+    socket
+        .send(&packet::command(d, &request.password, &request.command))
+        .await?;
     let ControlFlow::Continue(bytes) =
         reply::collect::<Infallible>(&socket, reply::deadline_at(deadline), |datagram| {
             let payload = packet::payload(d.reply_header, &datagram)?;
@@ -142,7 +143,11 @@ mod tests {
         let (net, server) = fake();
         let task = tokio::spawn(async move {
             let socket = net.open("h", 1).await?;
-            command(socket, d, b"secret", b"status", ms(deadline_ms)).await
+            let request = Request {
+                password: b"secret".to_vec(),
+                command: b"status".to_vec(),
+            };
+            command(socket, d, request, ms(deadline_ms)).await
         });
         (task, server)
     }

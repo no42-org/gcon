@@ -16,6 +16,13 @@ pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// `bytes` without the NULs at its end. GoldSrc pads its datagrams with them.
+#[cfg(feature = "goldsrc")]
+pub(crate) fn without_trailing_nuls(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    &bytes[..end]
+}
+
 /// Encodes text as single bytes (Latin-1).
 /// Returns `None` if a character is above U+00FF.
 #[cfg(feature = "quake")]

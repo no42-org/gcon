@@ -4,6 +4,7 @@
  */
 
 use crate::error::Error;
+use crate::text::without_trailing_nuls;
 
 /// Longest `rcon` datagram the server answers.
 pub(crate) const MAX_DATAGRAM: usize = 515;
@@ -46,11 +47,6 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Datagram<'_>, Error> {
         Some((b'9', _)) => Ok(Datagram::Reject),
         _ => Err(Error::Protocol),
     }
-}
-
-fn without_trailing_nuls(bytes: &[u8]) -> &[u8] {
-    let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-    &bytes[..end]
 }
 
 /// The datagram that runs `command` on the server.

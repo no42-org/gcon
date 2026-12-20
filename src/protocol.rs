@@ -56,10 +56,7 @@ impl Protocol {
     ) -> Result<Reply, Error> {
         match self {
             #[cfg(feature = "quake")]
-            Protocol::Quake(d) => {
-                crate::quake::command(socket, d, &request.password, &request.command, deadline)
-                    .await
-            }
+            Protocol::Quake(d) => crate::quake::command(socket, d, request, deadline).await,
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => crate::goldsrc::command(socket, request, deadline).await,
         }
