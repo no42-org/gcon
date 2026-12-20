@@ -83,9 +83,16 @@ Both return `Error::Auth`, and the client then sends no more commands.
 `status` still works.
 
 The client spaces its sends to one server.
-The gap is 1000 ms for games on the Quake 3 dialect, because ioquake3 drops requests above one per second per address.
-It is 600 ms for Quake 2, QuakeWorld and Medal of Honor Allied Assault.
+The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.
+Medal of Honor Allied Assault also gets 1000 ms, because it is untested.
+The gap is 600 ms for Quake 2 and QuakeWorld.
 A call can wait for the gap before it sends.
+
+ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
+gcon refuses such a password, but sends such a command as given.
+
+A command's output ends after 100 ms without a datagram.
+Output that pauses for longer is cut, and the call still returns it as complete.
 
 ## Develop
 
