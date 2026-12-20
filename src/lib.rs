@@ -16,6 +16,7 @@ compile_error!("gcon needs at least one protocol family feature, for example `qu
 
 mod error;
 mod game;
+mod net;
 #[cfg(feature = "quake")]
 mod quake;
 mod status;
