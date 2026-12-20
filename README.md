@@ -1,3 +1,110 @@
 # gcon
 
-RCON client library for retro game servers.
+RCON client library for retro game servers, written in Rust.
+It sends console commands and reads server status over UDP.
+
+Only Quake-family games are supported in this version.
+GoldSrc, Source and BattlEye are planned.
+
+## Run a command and read the status
+
+```rust
+use gcon::{Client, Game};
+
+#[tokio::main]
+async fn main() -> Result<(), gcon::Error> {
+    let client = Client::new(Game::OpenArena, "127.0.0.1", "gcon-test");
+
+    let name = client.quote("Anarki")?;
+    let output = client.command(&format!("kick {name}")).await?;
+    println!("{output}");
+
+    let status = client.status().await?;
+    println!("{:?} on {:?}", status.name, status.map);
+    for player in status.players {
+        println!("{} ({:?} points)", player.name, player.score);
+    }
+    Ok(())
+}
+```
+
+Without a port, **`Client::new`** uses the game's default port.
+**`Client::with_timeout`** replaces the default reply timeout of 5 seconds.
+
+## Supported games
+
+| Game | Variant | State |
+| --- | --- | --- |
+| OpenArena | `Game::OpenArena` | verified |
+| Quake 3 | `Game::Quake3` | source-checked |
+| Return to Castle Wolfenstein | `Game::ReturnToCastleWolfenstein` | source-checked |
+| Enemy Territory | `Game::EnemyTerritory` | source-checked |
+| Jedi Academy | `Game::JediAcademy` | source-checked |
+| Quake 2 | `Game::Quake2` | source-checked |
+| QuakeWorld | `Game::QuakeWorld` | source-checked |
+| Jedi Outcast | `Game::JediOutcast` | untested |
+| Urban Terror | `Game::UrbanTerror` | untested |
+| Tremulous | `Game::Tremulous` | untested |
+| Smokin' Guns | `Game::SmokinGuns` | untested |
+| Star Trek Elite Force | `Game::EliteForce` | untested |
+| Soldier of Fortune 2 | `Game::SoldierOfFortune2` | untested |
+| Call of Duty | `Game::CallOfDuty` | untested |
+| Call of Duty United Offensive | `Game::CallOfDutyUnitedOffensive` | untested |
+| Medal of Honor Allied Assault | `Game::MedalOfHonorAlliedAssault` | untested |
+| Other Quake 3 engine games | `Game::OtherIdTech3` | untested |
+
+States:
+
+- **verified**: `make integration` passes against a real server.
+- **source-checked**: the protocol values were read from the engine source. No server was run.
+- **untested**: the values are assumed.
+
+`docs/quake-dialects.md` lists every value and where it came from.
+The verified server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
+
+## What to know
+
+The password travels in clear text.
+Anyone on the network path can read it.
+
+`Error::Timeout` means no reply was seen.
+The command may still have run.
+gcon never sends a command twice.
+
+Keep one `Client` per server and clone it.
+All clones share one queue, one pacing clock and one password latch.
+
+Pass every player name through `Client::quote`.
+Quake 2 and QuakeWorld drop quotes, so there `quote` refuses a value that would split the command.
+
+Quake 2 and QuakeWorld cannot tell a missing server password from a wrong one.
+Both return `Error::Auth`, and the client then sends no more commands.
+`status` still works.
+
+The client spaces its sends to one server.
+The gap is 1000 ms for games on the Quake 3 dialect, because ioquake3 drops requests above one per second per address.
+It is 600 ms for Quake 2, QuakeWorld and Medal of Honor Allied Assault.
+A call can wait for the gap before it sends.
+
+## Develop
+
+Run the format check, clippy and all tests:
+
+```sh
+make check
+```
+
+Run the tests against a real OpenArena server in Docker:
+
+```sh
+make integration
+```
+
+Expected output ends with:
+
+```
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+The server drops requests above a burst of 10 and then one per second per address.
+The integration tests run one at a time to stay under that limit.

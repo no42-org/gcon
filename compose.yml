@@ -1,0 +1,13 @@
+# Copyright 2026 Ronny Trommer <ronny@no42.org>
+# SPDX-License-Identifier: MIT
+
+services:
+  openarena:
+    build: integration
+    ports:
+      - "27960:27960/udp"
+    healthcheck:
+      # Healthy once something is bound to UDP port 27960 (0x6D38).
+      test: ["CMD-SHELL", "grep -q ':6D38 ' /proc/net/udp"]
+      interval: 1s
+      retries: 30

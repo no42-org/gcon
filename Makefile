@@ -14,6 +14,8 @@ check:
 	cargo clippy --all-targets -- -D warnings
 	cargo test
 
-# Filled in by Task 8.
+# The server rate limits one source address, so the tests run one at a time.
 integration:
-	@echo "integration: not implemented yet"
+	docker compose up -d --build --wait && \
+	cargo test --test openarena -- --ignored --test-threads=1; \
+	status=$$?; docker compose down; exit $$status
