@@ -817,6 +817,64 @@ mod tests {
         assert_eq!(reply, Err(Error::Protocol));
         assert!(connection.try_received().is_none(), "no command sent");
         assert!(session.into_kept().is_none());
+
+        // While the client waits for the marker answer: an auth response under the
+        // marker id, and a response value with an unknown id.
+        for (name, kind, id_offset) in [
+            ("auth response for the marker", AUTH_RESPONSE, 0),
+            ("unknown id after the marker", RESPONSE, 7),
+        ] {
+            let (task, mut server) = run(5000);
+            let mut connection = server.connection().await;
+            serve_auth(&mut connection).await;
+            let c = command_id(&mut connection).await;
+            connection.send(&encode(c, RESPONSE, b"x"));
+            let m = marker_id(&mut connection).await;
+            connection.send(&encode(m + id_offset, kind, b""));
+            let (reply, session) = task.await.unwrap();
+            assert_eq!(reply, Err(Error::Protocol), "{name}");
+            assert!(session.into_kept().is_none(), "{name}");
+        }
+    }
+
+    /// Runs a Source 1 exchange up to the mirror of the marker, sent with the
+    /// reply "x". Returns the task, the connection, the marker id and when the
+    /// mirror was sent.
+    async fn up_to_the_mirror() -> (Run, Connection, i32, Instant) {
+        let (task, mut server) = run(5000);
+        let mut connection = server.connection().await;
+        serve_auth(&mut connection).await;
+        let c = command_id(&mut connection).await;
+        connection.send(&encode(c, RESPONSE, b"x"));
+        let m = marker_id(&mut connection).await;
+        connection.send(&encode(m, RESPONSE, b""));
+        (task, connection, m, Instant::now())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_tail_within_quiet_is_kept() {
+        let (task, connection, m, mirrored) = up_to_the_mirror().await;
+        sleep_until(mirrored + ms(60)).await;
+        connection.send(&encode(m, RESPONSE, MARKER_TAIL));
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, text("x"));
+        assert_eq!(Instant::now() - mirrored, ms(60));
+        assert!(session.into_kept().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tail_after_quiet_is_not_kept() {
+        let (task, connection, m, mirrored) = up_to_the_mirror().await;
+        let late = tokio::spawn(async move {
+            sleep_until(mirrored + ms(150)).await;
+            connection.send(&encode(m, RESPONSE, MARKER_TAIL));
+            connection
+        });
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, text("x"));
+        assert_eq!(Instant::now() - mirrored, ms(100));
+        late.await.unwrap();
+        assert!(session.into_kept().is_none());
     }
 
     #[tokio::test(start_paused = true)]
