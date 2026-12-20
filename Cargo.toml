@@ -25,3 +25,7 @@ required-features = ["quake"]
 [[test]]
 name = "openarena"
 required-features = ["quake"]
+
+[[test]]
+name = "hlds"
+required-features = ["goldsrc"]
