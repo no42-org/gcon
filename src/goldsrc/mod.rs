@@ -371,6 +371,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn reject_answering_the_challenge_request_is_a_protocol_error() {
+        let (task, mut server) = run(5000);
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xff9No challenge for your address.\n\0");
+        assert_eq!(task.await.unwrap(), Err(Error::Protocol));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn other_text_for_the_challenge_is_a_protocol_error() {
         let (task, mut server) = run(5000);
         server.request().await.reply(&print("hello"));
@@ -514,6 +525,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ban_notice_is_auth() {
         let (task, mut server) = run_status();
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xfflYou have been banned from this server.\n\0");
+        assert_eq!(task.await.unwrap(), Err(Error::Auth));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ban_notice_answering_the_players_request_is_auth() {
+        let (task, mut server) = run_status();
+        server.request().await.reply(&info());
         server
             .request()
             .await

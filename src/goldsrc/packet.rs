@@ -86,6 +86,18 @@ mod tests {
     }
 
     #[test]
+    fn challenge_bounds() {
+        assert_eq!(
+            parse(b"\xff\xff\xff\xffchallenge rcon 4294967295\n\0"),
+            Ok(Datagram::Challenge(u32::MAX))
+        );
+        assert_eq!(
+            parse(b"\xff\xff\xff\xffchallenge rcon 4294967296\n\0"),
+            Err(Error::Protocol)
+        );
+    }
+
+    #[test]
     fn print_drops_the_header_and_the_nuls() {
         assert_eq!(
             parse(b"\xff\xff\xff\xfflhello\n\0\0"),
