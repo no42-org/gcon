@@ -146,6 +146,7 @@ impl Client {
     /// Source answers the password apart from any output, so output never latches there.
     /// `Error::Protocol` means the server sent something unexpected, such as the
     /// GoldSrc reject packet for a stale challenge, after which nothing ran.
+    /// A Source command that gets `Error::Protocol` may have run.
     /// Nothing latches.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.

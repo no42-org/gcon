@@ -19,7 +19,7 @@ pub enum Error {
     /// A Source server gives it when it closes the connection right after the password,
     /// as it does for a banned address, and for its ban notice in answer to a status query.
     Auth,
-    /// A reply arrived that cannot be decoded.
+    /// A reply arrived that cannot be decoded or was not expected.
     Protocol,
     /// The local operating system refused a socket operation.
     Io(ErrorKind),
