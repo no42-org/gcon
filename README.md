@@ -157,8 +157,10 @@ The next command tries again.
 Source 1 bans after 5 wrong passwords in 30 seconds or 10 in total.
 CS2 locks an address out after 5 until it restarts.
 
-A Source command is at most 510 bytes and a password at most 1010.
-The server bans for larger packets.
+A Source server ignores a command over 510 bytes.
+It bans the address for a packet over 1024 bytes.
+gcon refuses a command over 510 bytes and a password over 1010 bytes before it sends anything.
+That keeps every packet within 1024 bytes.
 `changelevel` returns its reply even when the server then drops the connection.
 A Source `Error::Timeout` means no reply packet was seen, also when the server closed the connection first.
 The command may have run, and gcon never sends it twice.
