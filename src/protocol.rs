@@ -15,6 +15,8 @@ use std::time::Duration;
 pub(crate) enum Protocol {
     #[cfg(feature = "quake")]
     Quake(&'static crate::quake::dialect::Dialect),
+    #[cfg(feature = "goldsrc")]
+    GoldSrc,
 }
 
 /// A command the server will read as given. Made by `Protocol::request`.
@@ -40,6 +42,8 @@ impl Protocol {
         match self {
             #[cfg(feature = "quake")]
             Protocol::Quake(d) => crate::quake::request(d, password, command),
+            #[cfg(feature = "goldsrc")]
+            Protocol::GoldSrc => crate::goldsrc::request(password, command),
         }
     }
 
@@ -56,6 +60,8 @@ impl Protocol {
                 crate::quake::command(socket, d, &request.password, &request.command, deadline)
                     .await
             }
+            #[cfg(feature = "goldsrc")]
+            Protocol::GoldSrc => crate::goldsrc::command(socket, request, deadline).await,
         }
     }
 
@@ -64,6 +70,8 @@ impl Protocol {
         match self {
             #[cfg(feature = "quake")]
             Protocol::Quake(d) => crate::quake::status(socket, d, wait).await,
+            #[cfg(feature = "goldsrc")]
+            Protocol::GoldSrc => crate::goldsrc::status(socket, wait).await,
         }
     }
 
@@ -72,6 +80,8 @@ impl Protocol {
         match self {
             #[cfg(feature = "quake")]
             Protocol::Quake(d) => crate::quake::quote(d, value),
+            #[cfg(feature = "goldsrc")]
+            Protocol::GoldSrc => crate::goldsrc::quote(value),
         }
     }
 }

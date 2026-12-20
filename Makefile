@@ -12,6 +12,8 @@ test:
 check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
+	cargo check --no-default-features --features quake
+	cargo check --no-default-features --features goldsrc
 	cargo test
 
 # The server rate limits one source address, so the tests run one at a time.

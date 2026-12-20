@@ -60,8 +60,9 @@ impl Client {
     /// `address` is an IP address or host name, with an optional port.
     /// Without a port the game's default port is used.
     /// A malformed address or password is reported by the first call that needs it.
-    /// A password must be printable ASCII without a space, `"`, `//` or `/*`.
+    /// A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
     /// Games on the Quake 3 engine also refuse `%`.
+    /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -99,9 +100,15 @@ impl Client {
     /// `Error::Timeout` means no complete reply was seen. The command may still have run.
     /// A reply whose last datagram arrives within 100 ms of the timeout is a `Timeout` too.
     /// `Error::Auth` means the server rejected the password, has none set, or the
-    /// password is empty. A rejected password latches the client and its clones:
+    /// password is empty. A GoldSrc server also answers `Error::Auth` when it has
+    /// banned the address, or when the address lacks the privilege to use RCON.
+    /// A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
     /// The latch never clears. Make a new `Client` after the password is fixed.
+    /// A GoldSrc server bans an address for good after five wrong passwords.
+    /// The latch makes gcon send a rejected password only once.
+    /// A ban, a missing privilege or a missing server password does not latch.
+    /// The next command asks the server again.
     /// A reply whose whole text is the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
     /// `Error::Invalid` means nothing was sent.
@@ -146,6 +153,10 @@ impl Client {
     /// socket, which the client's timeout bounds. Commands that queue between two
     /// attempts delay the later attempt further.
     /// `Error::Timeout` means no attempt got a reply.
+    /// `Error::Auth` means a GoldSrc server answered with text, such as its ban notice.
+    /// It is not asked again.
+    ///
+    /// GoldSrc servers report no ping and no variables.
     ///
     /// The query finishes even if every caller is dropped.
     pub async fn status(&self) -> Result<Status, Error> {
@@ -206,7 +217,8 @@ impl Client {
         self.protocol().quote(value)
     }
 
-    /// Lines the server pushes on its own. Quake-family servers push nothing, so `next` never returns.
+    /// Lines the server pushes on its own. Quake-family and GoldSrc servers push nothing,
+    /// so `next` never returns.
     pub fn events(&self) -> Events {
         Events { _private: () }
     }
@@ -345,7 +357,7 @@ pub struct Events {
 impl Events {
     /// The next pushed line.
     /// `None` once no line can ever arrive again.
-    /// Quake-family servers push nothing, so for them this never returns at all.
+    /// Quake-family and GoldSrc servers push nothing, so for them this never returns at all.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::pending().await
     }
@@ -995,5 +1007,269 @@ mod tests {
                 "{game:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "goldsrc"))]
+mod goldsrc_tests {
+    use super::*;
+    use crate::a2s;
+    use crate::goldsrc::packet::CHALLENGE_REQUEST;
+    use crate::net::fake::{FakeServer, Request, fake};
+    use tokio::time::sleep;
+
+    /// The challenge reply for 42.
+    const C: &[u8] = b"\xff\xff\xff\xffchallenge rcon 42\n\0";
+    const BANNED: &[u8] = b"\xff\xff\xff\xfflYou have been banned from this server.\n\0";
+    const H: &[u8] = b"\xff\xff\xff\xff";
+
+    fn print(text: &str) -> Vec<u8> {
+        [b"\xff\xff\xff\xffl", text.as_bytes(), b"\0\0"].concat()
+    }
+
+    /// The datagram the client sends for `command` with the password `secret` and challenge 42.
+    fn rcon(command: &str) -> Vec<u8> {
+        [b"\xff\xff\xff\xffrcon 42 \"secret\" ", command.as_bytes()].concat()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn client_with(address: &str, password: &str) -> (Client, FakeServer) {
+        let (net, server) = fake();
+        let client = Client::new(Game::CounterStrike16, address, password).with_network(net);
+        (client, server)
+    }
+
+    fn client() -> (Client, FakeServer) {
+        client_with("10.0.0.5", "secret")
+    }
+
+    /// Answers the next challenge request with `C` and the rcon request with `reply`.
+    /// Returns both requests.
+    async fn serve(server: &mut FakeServer, reply: &[u8]) -> (Request, Request) {
+        let challenge = server.request().await;
+        assert_eq!(challenge.bytes, CHALLENGE_REQUEST);
+        challenge.reply(C);
+        let rcon = server.request().await;
+        rcon.reply(reply);
+        (challenge, rcon)
+    }
+
+    /// Runs `command` and answers it with `reply`.
+    async fn answered(
+        client: &Client,
+        server: &mut FakeServer,
+        command: &str,
+        reply: &[u8],
+    ) -> (Result<String, Error>, Request, Request) {
+        let (result, (challenge, rcon)) =
+            tokio::join!(client.command(command), serve(server, reply));
+        (result, challenge, rcon)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_command_round_trip() {
+        let (client, mut server) = client();
+        let (result, _, sent) = answered(&client, &mut server, "status", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+        assert_eq!(sent.bytes, rcon("status"));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_default_port_is_27015() {
+        let (client, mut server) = client();
+        let (_, challenge, _) = answered(&client, &mut server, "status", &print("")).await;
+        assert_eq!(
+            (challenge.host.as_str(), challenge.port),
+            ("10.0.0.5", 27015)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_bad_password_latches() {
+        let (client, mut server) = client();
+        let bad = print("Bad rcon_password.\n");
+        let (result, _, _) = answered(&client, &mut server, "a", &bad).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_refusals_do_not_latch() {
+        let (client, mut server) = client();
+        for text in [
+            "Bad rcon_password.\nNo password set for this server.\n",
+            "Bad rcon_password.\nNo privilege.\n",
+            "You have been banned from this server.\n",
+        ] {
+            let (result, _, _) = answered(&client, &mut server, "a", &print(text)).await;
+            assert_eq!(result, Err(Error::Auth), "{text:?}");
+            let (result, _, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
+            assert_eq!(result, Ok("ok\n".into()), "{text:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_ban_at_the_challenge_does_not_latch() {
+        let (client, mut server) = client();
+        let (result, ()) = tokio::join!(client.command("a"), async {
+            let challenge = server.request().await;
+            assert_eq!(challenge.bytes, CHALLENGE_REQUEST);
+            challenge.reply(BANNED);
+        });
+        assert_eq!(result, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        let (result, _, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
+        assert_eq!(result, Ok("ok\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_exchanges_are_1500_ms_apart() {
+        let (client, mut server) = client();
+        let calls: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|command| {
+                let client = client.clone();
+                tokio::spawn(async move { client.command(command).await })
+            })
+            .collect();
+        let (a, _) = serve(&mut server, &print("")).await;
+        let (b, _) = serve(&mut server, &print("")).await;
+        assert_eq!(b.at - a.at, ms(1500));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_invalid_input_sends_nothing() {
+        // The longest command for `secret` fills the 515-byte datagram with a 10-digit challenge.
+        let too_long = "x".repeat(515 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
+        for (password, command) in [
+            ("a\"b", "status"),
+            ("secret", "a\nb"),
+            ("secret", &too_long),
+        ] {
+            let (client, mut server) = client_with("10.0.0.5", password);
+            assert!(
+                matches!(client.command(command).await, Err(Error::Invalid(_))),
+                "{password:?} {command:?}"
+            );
+            assert!(server.try_request().is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_empty_password_sends_nothing() {
+        let (client, mut server) = client_with("10.0.0.5", "");
+        assert_eq!(client.command("a").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+        assert!(!client.latched.load(Ordering::Relaxed));
+    }
+
+    /// The info reply: "LAN Party #1" on de_dust2, 16 slots.
+    fn info() -> Vec<u8> {
+        [
+            H,
+            b"I\x30",
+            b"LAN Party #1\0",
+            b"de_dust2\0",
+            b"cstrike\0",
+            b"Counter-Strike\0",
+            b"\x0a\x00",
+            b"\x01\x10",
+        ]
+        .concat()
+    }
+
+    /// The players reply: Sarge with 7 points.
+    fn players() -> Vec<u8> {
+        [
+            H,
+            b"D\x01",
+            b"\x00Sarge\0",
+            &7i32.to_le_bytes(),
+            &12.5f32.to_le_bytes(),
+        ]
+        .concat()
+    }
+
+    fn spawn_status(client: &Client) -> tokio::task::JoinHandle<Result<Status, Error>> {
+        let client = client.clone();
+        tokio::spawn(async move { client.status().await })
+    }
+
+    /// Answers the info and players requests of one status query.
+    async fn serve_status(server: &mut FakeServer) {
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(None));
+        request.reply(&info());
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request.reply(&players());
+    }
+
+    fn assert_lan_party(status: Status) {
+        assert_eq!(status.name.as_deref(), Some("LAN Party #1"));
+        assert_eq!(status.map.as_deref(), Some("de_dust2"));
+        assert_eq!(status.max_players, Some(16));
+        assert_eq!(status.players.len(), 1);
+        assert_eq!(status.players[0].name, "Sarge");
+        assert_eq!(status.players[0].score, Some(7));
+        assert_eq!(status.players[0].ping, None);
+        assert!(status.vars.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_round_trip() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_status_works_when_latched() {
+        let (client, mut server) = client();
+        let bad = print("Bad rcon_password.\n");
+        let (result, _, _) = answered(&client, &mut server, "a", &bad).await;
+        assert_eq!(result, Err(Error::Auth));
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_silent_server_gets_two_status_queries() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        let b = server.request().await;
+        assert_eq!(a.bytes, a2s::info_request(None));
+        assert_eq!(b.bytes, a2s::info_request(None));
+        assert_eq!(b.at - a.at, ms(1500));
+        assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - a.at, ms(2000));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_banned_status_is_auth_and_not_retried() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        server.request().await.reply(BANNED);
+        assert_eq!(call.await.unwrap(), Err(Error::Auth));
+        sleep(ms(5000)).await;
+        assert!(server.try_request().is_none());
+    }
+
+    #[test]
+    fn goldsrc_quote() {
+        let client = Client::new(Game::CounterStrike16, "h", "p");
+        assert_eq!(client.quote("a b"), Ok("\"a b\"".into()));
     }
 }

@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Task 5 removes this allow, when the client uses the module.
-#![allow(dead_code)]
-
 use crate::error::Error;
 
 /// Longest `rcon` datagram the server answers.

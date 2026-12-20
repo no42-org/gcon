@@ -5,6 +5,7 @@
 
 /// Decodes single-byte text. Each byte becomes the code point of the same value (Latin-1).
 /// Never fails.
+#[cfg(feature = "quake")]
 pub(crate) fn decode(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
@@ -17,6 +18,7 @@ pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
 
 /// Encodes text as single bytes (Latin-1).
 /// Returns `None` if a character is above U+00FF.
+#[cfg(feature = "quake")]
 pub(crate) fn encode(text: &str) -> Option<Vec<u8>> {
     text.chars().map(|c| u8::try_from(c).ok()).collect()
 }
@@ -40,6 +42,7 @@ pub fn strip_colors(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "quake")]
     #[test]
     fn decode_maps_each_byte_to_its_code_point() {
         assert_eq!(decode(b"J\xf6rg\x80"), "J\u{f6}rg\u{80}");
@@ -51,6 +54,7 @@ mod tests {
         assert_eq!(decode_utf8(b"J\xc3\xb6rg \xff"), "J\u{f6}rg \u{fffd}");
     }
 
+    #[cfg(feature = "quake")]
     #[test]
     fn encode_is_the_inverse_and_refuses_wide_chars() {
         assert_eq!(encode("J\u{f6}rg"), Some(b"J\xf6rg".to_vec()));

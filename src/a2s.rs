@@ -3,8 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-#![allow(dead_code)] // Task 5 removes this, when the GoldSrc status exchange uses it.
-
 use crate::error::Error;
 use crate::status::Player;
 use crate::text::decode_utf8;

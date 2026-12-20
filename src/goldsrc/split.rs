@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Task 5 removes this allow, when the client uses the module.
-#![allow(dead_code)]
-
 use crate::error::Error;
 
 const SPLIT_HEADER: &[u8] = b"\xfe\xff\xff\xff";

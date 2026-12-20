@@ -16,3 +16,12 @@ tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+# Both talk to Quake-family servers.
+[[test]]
+name = "loopback"
+required-features = ["quake"]
+
+[[test]]
+name = "openarena"
+required-features = ["quake"]

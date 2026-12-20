@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Task 5 removes this allow, when the client uses the module.
-#![allow(dead_code)]
-
 pub(crate) mod packet;
 pub(crate) mod split;
 
