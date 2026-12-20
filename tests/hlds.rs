@@ -44,8 +44,9 @@ async fn unknown_command_is_empty_or_text() {
 #[ignore = "needs a GoldSrc server, see the module comment"]
 async fn long_output_arrives_whole() {
     let text = client().command("cvarlist").await.unwrap();
-    let last = text.lines().rev().find(|l| !l.is_empty()).unwrap_or("");
-    assert!(last.contains("total"), "{last:?}");
+    // ReHLDS ends the list with "%3i Total CVars\nCvarList ? for syntax\n".
+    assert!(text.contains("Total CVars"), "{text:?}");
+    assert!(text.ends_with("CvarList ? for syntax\n"), "{text:?}");
 }
 
 #[tokio::test]
