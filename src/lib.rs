@@ -25,6 +25,8 @@ mod protocol;
 #[cfg(feature = "quake")]
 mod quake;
 mod reply;
+#[cfg(feature = "source")]
+mod source;
 mod status;
 mod text;
 

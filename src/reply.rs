@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout_at};
 /// Silence that ends an RCON reply. The protocols do not mark the last datagram.
 pub(crate) const QUIET: Duration = Duration::from_millis(100);
 /// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
-const MAX_REPLY: usize = 1 << 20;
+pub(crate) const MAX_REPLY: usize = 1 << 20;
 
 /// The next datagram, or `None` if none arrives before `at`.
 pub(crate) async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error> {
