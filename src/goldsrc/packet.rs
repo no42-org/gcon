@@ -124,6 +124,8 @@ mod tests {
             b"\xff\xff\xff\xffchallenge rcon \n",
             b"\xff\xff\xff\xffchallenge rcon x\n",
             b"\xff\xff\xff\xffchallenge rcon 99999999999\n",
+            b"\xff\xff\xff\xffchallenge rcon +1\n",
+            b"\xff\xff\xff\xffchallenge rcon -1\n",
             b"\xff\xff\xff\xffchallenge other 1\n",
             b"\xfe\xff\xff\xfflhi",
             b"lhello",

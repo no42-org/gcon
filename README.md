@@ -132,6 +132,7 @@ GoldSrc status has no ping and no variables.
 
 A command's output ends after 100 ms without a datagram.
 Output that pauses for longer is cut, and the call still returns it as complete.
+A lost packet of a long GoldSrc reply leaves a hole in the text, and gcon cannot tell.
 
 ## Develop
 

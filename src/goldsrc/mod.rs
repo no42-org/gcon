@@ -222,9 +222,12 @@ mod tests {
             Ok("say gr\u{fc}\u{df}e".as_bytes().to_vec())
         );
         assert_eq!(request("", "status").err(), Some(Error::Auth));
+        // The command is checked before the password.
+        assert!(matches!(request("", "a\nb"), Err(Error::Invalid(_))));
         for (password, command) in [
             ("a\"b", "status"),
             ("a\nb", "status"),
+            ("a\rb", "status"),
             ("a\0b", "status"),
             ("secret", "a\nb"),
             ("secret", "a\0b"),
@@ -341,6 +344,24 @@ mod tests {
         rcon.reply(&frag(7, 0, 2, head));
         rcon.reply(&print("z"));
         assert_eq!(task.await.unwrap(), Ok(Reply::Text(format!("a{long}z"))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_fragment_leaves_a_hole_in_the_text() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        rcon.reply(&print("a"));
+        rcon.reply(&frag(7, 0, 2, b"\xff\xff\xff\xfflhead"));
+        rcon.reply(&print("z"));
+        assert_eq!(task.await.unwrap(), Ok(Reply::Text("az".into())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_of_only_one_fragment_is_empty_text() {
+        assert_eq!(
+            single(&frag(7, 0, 2, b"\xff\xff\xff\xfflhead")).await,
+            Ok(Reply::Text("".into()))
+        );
     }
 
     #[tokio::test(start_paused = true)]

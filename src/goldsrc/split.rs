@@ -111,6 +111,33 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_fragment_keeps_the_first_payload() {
+        let mut r = Reassembler::default();
+        assert_eq!(r.push(frag(1, 0, 2, b"a")), Ok(None));
+        assert_eq!(r.push(frag(1, 0, 2, b"x")), Ok(None));
+        assert_eq!(r.push(frag(1, 1, 2, b"b")), Ok(Some(b"ab".to_vec())));
+    }
+
+    #[test]
+    fn an_empty_fragment_is_accepted() {
+        let mut r = Reassembler::default();
+        assert_eq!(r.push(frag(1, 0, 2, b"")), Ok(None));
+        assert_eq!(r.push(frag(1, 1, 2, b"b")), Ok(Some(b"b".to_vec())));
+    }
+
+    #[test]
+    fn fifteen_fragments_join() {
+        let mut r = Reassembler::default();
+        for i in 0..14 {
+            assert_eq!(r.push(frag(1, i, 15, &[b'a' + i])), Ok(None));
+        }
+        assert_eq!(
+            r.push(frag(1, 14, 15, b"o")),
+            Ok(Some(b"abcdefghijklmno".to_vec()))
+        );
+    }
+
+    #[test]
     fn a_new_id_drops_the_unfinished_one() {
         let mut r = Reassembler::default();
         assert_eq!(r.push(frag(1, 0, 2, b"a")), Ok(None));
