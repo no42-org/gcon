@@ -51,9 +51,7 @@ impl Network {
 
     /// A TCP connection to `host:port`. Resolves the host name and prefers its first IPv4 address.
     /// A name that does not resolve, and a refused or unreachable server, are `Error::Timeout`.
-    // Nothing connects until the Source session arrives in Task 6, which removes this allow.
     #[cfg(feature = "source")]
-    #[allow(dead_code)]
     pub(crate) async fn connect(&self, host: &str, port: u16) -> Result<Stream, Error> {
         match self {
             Network::Udp => {
@@ -121,9 +119,7 @@ impl Socket {
 }
 
 /// One TCP connection to a server. Dropping it closes the connection.
-// Nothing connects until the Source session arrives in Task 6, which removes this allow.
 #[cfg(feature = "source")]
-#[allow(dead_code)]
 pub(crate) enum Stream {
     Tcp(TcpStream),
     #[cfg(test)]
@@ -131,7 +127,6 @@ pub(crate) enum Stream {
 }
 
 #[cfg(feature = "source")]
-#[allow(dead_code)] // Task 6 removes this allow.
 impl Stream {
     /// Sends all of `bytes`. A connection the server closed or reset is `Error::Timeout`.
     pub(crate) async fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {

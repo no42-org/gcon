@@ -229,9 +229,7 @@ impl FakeStream {
 }
 
 /// The server end of one fake TCP connection.
-// Task 6 uses these items outside the tests and removes the allow.
 #[cfg(feature = "source")]
-#[allow(dead_code)]
 pub(crate) struct Connection {
     pub host: String,
     pub port: u16,
@@ -243,14 +241,12 @@ pub(crate) struct Connection {
 
 /// One write the client made.
 #[cfg(feature = "source")]
-#[allow(dead_code)]
 pub(crate) struct Received {
     pub bytes: Vec<u8>,
     pub at: Instant,
 }
 
 #[cfg(feature = "source")]
-#[allow(dead_code)] // Task 6 removes this allow.
 impl FakeServer {
     /// Waits for the next connection a client opens.
     /// Panics after an hour of test time, so a test that waits for a connection
@@ -274,7 +270,6 @@ impl FakeServer {
 }
 
 #[cfg(feature = "source")]
-#[allow(dead_code)] // Task 6 removes this allow.
 impl Connection {
     /// Waits for the next bytes the client sends.
     /// Panics after an hour of test time, so a test that waits for bytes

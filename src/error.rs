@@ -16,6 +16,8 @@ pub enum Error {
     /// The server rejected the password, has none set, or the client has no password.
     /// A GoldSrc server also gives it for a banned address, an address without
     /// the RCON privilege, and the ban notice in answer to a status query.
+    /// A Source server gives it when it closes the connection right after the password,
+    /// as it does for a banned address, and for its ban notice in answer to a status query.
     Auth,
     /// A reply arrived that cannot be decoded.
     Protocol,

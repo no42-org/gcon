@@ -7,6 +7,7 @@
 
 use crate::Error;
 use crate::net::Socket;
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 use crate::protocol::Reply;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
@@ -33,6 +34,7 @@ pub(crate) fn deadline_at(deadline: Duration) -> Instant {
 }
 
 /// How a command reply ended.
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 pub(crate) enum Collected {
     /// The joined text, after the quiet period.
     Text(Vec<u8>),
@@ -46,6 +48,7 @@ pub(crate) enum Collected {
 /// error ends it with that error.
 /// `Error::Timeout` if nothing arrives by `by`, or datagrams keep arriving until `by`.
 /// `Error::Protocol` above 1 MiB.
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 pub(crate) async fn collect(
     socket: &Socket,
     by: Instant,

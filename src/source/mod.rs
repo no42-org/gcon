@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Nothing uses these modules until Task 6 builds the Source session. Task 6 removes this.
-#![allow(dead_code)]
-
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub(crate) mod packet;

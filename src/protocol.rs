@@ -17,6 +17,8 @@ pub(crate) enum Protocol {
     Quake(&'static crate::quake::dialect::Dialect),
     #[cfg(feature = "goldsrc")]
     GoldSrc,
+    #[cfg(feature = "source")]
+    Source,
 }
 
 /// A ready way to run one command on one server. Made by `Protocol::open`.
@@ -25,11 +27,16 @@ pub(crate) enum Link {
     Quake(&'static crate::quake::dialect::Dialect, Socket),
     #[cfg(feature = "goldsrc")]
     GoldSrc(Socket),
+    #[cfg(feature = "source")]
+    Source(crate::source::Session),
 }
 
 /// A connection the client keeps between two commands. Opaque to the client.
-/// No family has one yet, so nothing can make a value of it.
-pub(crate) enum Kept {}
+/// Only the Source family keeps one. Without it, nothing can make a value of it.
+pub(crate) enum Kept {
+    #[cfg(feature = "source")]
+    Source(crate::source::Session),
+}
 
 /// A command the server will read as given. Made by `Protocol::request`.
 pub(crate) struct Request {
@@ -59,6 +66,8 @@ impl Link {
             Link::Quake(d, socket) => crate::quake::command(socket, d, request, deadline).await,
             #[cfg(feature = "goldsrc")]
             Link::GoldSrc(socket) => crate::goldsrc::command(socket, request, deadline).await,
+            #[cfg(feature = "source")]
+            Link::Source(session) => session.command(request, deadline).await,
         }
     }
 
@@ -72,6 +81,8 @@ impl Link {
             Link::Quake(..) => None,
             #[cfg(feature = "goldsrc")]
             Link::GoldSrc(_) => None,
+            #[cfg(feature = "source")]
+            Link::Source(session) => session.into_kept().map(Kept::Source),
         }
     }
 }
@@ -85,6 +96,8 @@ impl Protocol {
             Protocol::Quake(d) => crate::quake::request(d, password, command),
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => crate::goldsrc::request(password, command),
+            #[cfg(feature = "source")]
+            Protocol::Source => crate::source::request(password, command),
         }
     }
 
@@ -98,15 +111,18 @@ impl Protocol {
         port: u16,
         kept: Option<Kept>,
     ) -> Result<Link, Error> {
-        // No family keeps a connection yet, so there is none to take.
-        if let Some(kept) = kept {
-            match kept {}
-        }
-        match self {
+        // A datagram family never keeps a connection, so it never gets one here.
+        match (self, kept) {
             #[cfg(feature = "quake")]
-            Protocol::Quake(d) => Ok(Link::Quake(d, network.open(host, port).await?)),
+            (Protocol::Quake(d), _) => Ok(Link::Quake(d, network.open(host, port).await?)),
             #[cfg(feature = "goldsrc")]
-            Protocol::GoldSrc => Ok(Link::GoldSrc(network.open(host, port).await?)),
+            (Protocol::GoldSrc, _) => Ok(Link::GoldSrc(network.open(host, port).await?)),
+            #[cfg(feature = "source")]
+            (Protocol::Source, kept) => {
+                let kept = kept.map(|Kept::Source(session)| session);
+                let session = crate::source::open(network, host, port, kept).await?;
+                Ok(Link::Source(session))
+            }
         }
     }
 
@@ -120,6 +136,9 @@ impl Protocol {
             // so a GoldSrc query gets one attempt.
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => Duration::from_secs(2),
+            // Like GoldSrc: up to four round trips, one attempt.
+            #[cfg(feature = "source")]
+            Protocol::Source => Duration::from_secs(2),
         }
     }
 
@@ -130,6 +149,8 @@ impl Protocol {
             Protocol::Quake(d) => crate::quake::status(socket, d, wait).await,
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => crate::goldsrc::status(socket, wait).await,
+            #[cfg(feature = "source")]
+            Protocol::Source => crate::source::status(socket, wait).await,
         }
     }
 
@@ -140,6 +161,8 @@ impl Protocol {
             Protocol::Quake(d) => crate::quake::quote(d, value),
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => crate::goldsrc::quote(value),
+            #[cfg(feature = "source")]
+            Protocol::Source => crate::source::quote(value),
         }
     }
 }
