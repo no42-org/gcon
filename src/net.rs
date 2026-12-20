@@ -362,33 +362,38 @@ mod stream_tests {
 
     #[tokio::test]
     async fn tcp_stream_round_trip_close_and_refusal() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut stream = Network::Udp.connect("127.0.0.1", port).await.unwrap();
-        let (mut server, _) = listener.accept().await.unwrap();
+        // Real sockets can hang on a regression, so the whole test has one bound.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut stream = Network::Udp.connect("127.0.0.1", port).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
 
-        stream.send(b"ping").await.unwrap();
-        let mut buf = [0u8; 4];
-        server.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ping");
-        server.write_all(b"pong").await.unwrap();
-        assert_eq!(stream.recv().await.unwrap(), Some(b"pong".to_vec()));
-        assert!(stream.is_idle());
+            stream.send(b"ping").await.unwrap();
+            let mut buf = [0u8; 4];
+            server.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            server.write_all(b"pong").await.unwrap();
+            assert_eq!(stream.recv().await.unwrap(), Some(b"pong".to_vec()));
+            assert!(stream.is_idle());
 
-        server.write_all(b"more").await.unwrap();
-        assert!(idle_becomes(&mut stream, false).await);
-        drop(server);
-        // The close follows whatever bytes are left. `is_idle` may have taken the first.
-        while stream.recv().await.unwrap().is_some() {}
-        assert_eq!(stream.recv().await.unwrap(), None);
-        assert!(idle_becomes(&mut stream, false).await);
+            server.write_all(b"more").await.unwrap();
+            assert!(idle_becomes(&mut stream, false).await);
+            drop(server);
+            // The close follows whatever bytes are left. `is_idle` may have taken the first.
+            while stream.recv().await.unwrap().is_some() {}
+            assert_eq!(stream.recv().await.unwrap(), None);
+            assert!(idle_becomes(&mut stream, false).await);
 
-        let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let free = unused.local_addr().unwrap().port();
-        drop(unused);
-        assert!(matches!(
-            Network::Udp.connect("127.0.0.1", free).await,
-            Err(Error::Timeout)
-        ));
+            let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let free = unused.local_addr().unwrap().port();
+            drop(unused);
+            assert!(matches!(
+                Network::Udp.connect("127.0.0.1", free).await,
+                Err(Error::Timeout)
+            ));
+        })
+        .await
+        .expect("the round trip ends within 5 s");
     }
 }
