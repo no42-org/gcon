@@ -381,6 +381,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn rejection_words_in_a_later_datagram_are_output() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        rcon.reply(&print("a\n"));
+        sleep(ms(50)).await;
+        rcon.reply(&print("Bad rcon_password.\n"));
+        assert_eq!(
+            task.await.unwrap(),
+            Ok(Reply::Text("a\nBad rcon_password.\n".into()))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn bad_password_near_the_deadline_is_still_a_rejection() {
         let (task, mut server) = run(5000);
         let challenge = server.request().await;
