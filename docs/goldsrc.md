@@ -80,6 +80,7 @@ These follow from the facts.
 | A fresh challenge before every command, on the command's socket | the challenge binds the source IP, so a new socket works, and a command costs two packets |
 | A reject packet is `Error::Protocol` | with a fresh challenge it cannot happen in normal use, and nothing ran |
 | A rejected password latches the client, though gcon alone does not reach the ban rule on ReHLDS | gcon opens a new local port for each exchange and ReHLDS counts per port, but Valve's closed build was not checked and a NAT may keep one port |
+| A repeated challenge reply is skipped, in a command reply and in a status step, and a different second challenge in one status step is `Error::Protocol` | a duplicated datagram must not hide a rejection or drop collected text |
 | One deadline for the whole command exchange, counted from the challenge request | a server that is loading a map answers neither packet |
 | Status is one exchange of up to four packets on one socket | info, then players, each possibly repeated with a challenge, ends 2 s after its first send, which leaves 500 ms for each of the four round trips, and a silent server is not asked again |
 | Pacing is 1500 ms for every GoldSrc game | back-to-back status calls then send at most 160 packets per 60 s, under the limit of 180, and commands send 80 |
@@ -92,6 +93,7 @@ Replies map as follows.
 The first whole print datagram of a command reply decides, after split fragments are joined and the trailing NULs are removed.
 A rejection returns at once, without waiting for the quiet period.
 A later datagram, a timeout or a protocol error does not change it.
+A repeated challenge reply is skipped: it neither decides nor adds text.
 
 | First datagram | Result | Latches |
 |---|---|---|

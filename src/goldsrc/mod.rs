@@ -60,6 +60,7 @@ pub(crate) fn quote(value: &str) -> Result<String, Error> {
 /// A rejection in the first whole datagram of the reply returns at once,
 /// whatever arrives after it. See [`rejection`].
 /// `Error::Timeout` if a step gets no answer in time, or the reply runs until the deadline.
+/// A repeated challenge reply while the reply arrives is skipped.
 /// `Error::Protocol` for a rejected challenge, any other unexpected datagram,
 /// or a reply above 1 MiB.
 pub(crate) async fn command(
@@ -89,8 +90,11 @@ pub(crate) async fn command(
         let Some(whole) = split.push(datagram)? else {
             return Ok(ControlFlow::Continue(None));
         };
-        let Datagram::Print(text) = packet::parse(&whole)? else {
-            return Err(Error::Protocol);
+        let text = match packet::parse(&whole)? {
+            Datagram::Print(text) => text,
+            // A duplicated challenge reply adds no text.
+            Datagram::Challenge(_) => return Ok(ControlFlow::Continue(None)),
+            Datagram::Reject => return Err(Error::Protocol),
         };
         if std::mem::take(&mut first) {
             if let Some(stated) = rejection(text) {
@@ -128,7 +132,8 @@ fn rejection(first: &[u8]) -> Option<Reply> {
 /// Closes the socket on return. Ends `wait` after the first send.
 /// `Error::Auth` if the server answers with text, such as the ban notice.
 /// `Error::Timeout` if an answer is missing at the end of `wait`.
-/// `Error::Protocol` for an answer that cannot be decoded, or a second challenge for one request.
+/// `Error::Protocol` for an answer that cannot be decoded, or a second, different
+/// challenge for one request.
 pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Error> {
     let by = reply::deadline_at(wait);
     let mut split = Reassembler::default();
@@ -164,7 +169,8 @@ pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Err
 }
 
 /// Sends `request(None)` and waits until `by` for the answer that `pick` takes.
-/// Answers one challenge by sending `request` with it.
+/// Answers the first challenge by sending `request` with it, and skips that same
+/// challenge if it comes again. A different second challenge is `Error::Protocol`.
 /// Skips answers `pick` refuses: a late answer to the step before.
 async fn ask<T>(
     socket: &Socket,
@@ -174,18 +180,21 @@ async fn ask<T>(
     pick: impl Fn(Answer) -> Option<T>,
 ) -> Result<T, Error> {
     socket.send(&request(None)).await?;
-    let mut challenged = false;
+    let mut answered = None;
     loop {
         let datagram = reply::recv_by(socket, by).await?.ok_or(Error::Timeout)?;
         let Some(whole) = split.push(datagram)? else {
             continue;
         };
         match a2s::parse(&whole)? {
-            Answer::Challenge(_) if challenged => return Err(Error::Protocol),
-            Answer::Challenge(challenge) => {
-                challenged = true;
-                socket.send(&request(Some(challenge))).await?;
-            }
+            Answer::Challenge(challenge) => match answered {
+                None => {
+                    answered = Some(challenge);
+                    socket.send(&request(Some(challenge))).await?;
+                }
+                Some(earlier) if earlier == challenge => {}
+                Some(_) => return Err(Error::Protocol),
+            },
             Answer::Print(_) => return Err(Error::Auth),
             answer => {
                 if let Some(picked) = pick(answer) {
@@ -441,6 +450,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_repeated_challenge_does_not_hide_a_rejection() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        rcon.reply(C);
+        rcon.reply(&print("Bad rcon_password.\n"));
+        assert_eq!(task.await.unwrap(), Ok(Reply::BadPassword));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_challenge_between_output_is_skipped() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        rcon.reply(&print("a"));
+        rcon.reply(C);
+        rcon.reply(&print("b"));
+        assert_eq!(task.await.unwrap(), Ok(Reply::Text("ab".into())));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn rejected_challenge_is_a_protocol_error() {
         assert_eq!(
             single(b"\xff\xff\xff\xff9No challenge for your address.\n\0").await,
@@ -644,8 +672,24 @@ mod tests {
     async fn second_challenge_for_one_request_is_a_protocol_error() {
         let (task, mut server) = run_status();
         server.request().await.reply(CH);
-        server.request().await.reply(CH);
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xffA\x05\x06\x07\x08");
         assert_eq!(task.await.unwrap(), Err(Error::Protocol));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_status_challenge_is_skipped() {
+        let (task, mut server) = run_status();
+        server.request().await.reply(CH);
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(Some([1, 2, 3, 4])));
+        request.reply(CH);
+        request.reply(&info());
+        server.request().await.reply(&players());
+        assert_lan_party(task.await.unwrap().unwrap());
+        assert!(server.try_request().is_none());
     }
 
     #[tokio::test(start_paused = true)]
