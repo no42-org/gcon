@@ -1,0 +1,17 @@
+[package]
+name = "gcon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "RCON client library for retro game servers"
+
+[features]
+default = ["quake"]
+quake = []
+
+[dependencies]
+tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
