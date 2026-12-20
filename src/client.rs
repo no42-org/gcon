@@ -1028,18 +1028,10 @@ mod tests {
 mod goldsrc_tests {
     use super::*;
     use crate::a2s;
+    use crate::goldsrc::fixtures::{BAN_NOTICE, C, CH, assert_lan_party, info, players, print};
     use crate::goldsrc::packet::CHALLENGE_REQUEST;
     use crate::net::fake::{FakeServer, Request, fake};
     use tokio::time::sleep;
-
-    /// The challenge reply for 42.
-    const C: &[u8] = b"\xff\xff\xff\xffchallenge rcon 42\n\0";
-    const BANNED: &[u8] = b"\xff\xff\xff\xfflYou have been banned from this server.\n\0";
-    const H: &[u8] = b"\xff\xff\xff\xff";
-
-    fn print(text: &str) -> Vec<u8> {
-        [b"\xff\xff\xff\xffl", text.as_bytes(), b"\0\0"].concat()
-    }
 
     /// The datagram the client sends for `command` with the password `secret` and challenge 42.
     fn rcon(command: &str) -> Vec<u8> {
@@ -1149,7 +1141,7 @@ mod goldsrc_tests {
         let (result, ()) = tokio::join!(client.command("a"), async {
             let challenge = server.request().await;
             assert_eq!(challenge.bytes, CHALLENGE_REQUEST);
-            challenge.reply(BANNED);
+            challenge.reply(BAN_NOTICE);
         });
         assert_eq!(result, Err(Error::Auth));
         assert!(server.try_request().is_none());
@@ -1201,33 +1193,6 @@ mod goldsrc_tests {
         assert!(!client.latched.load(Ordering::Relaxed));
     }
 
-    /// The info reply: "LAN Party #1" on de_dust2, 16 slots.
-    fn info() -> Vec<u8> {
-        [
-            H,
-            b"I\x30",
-            b"LAN Party #1\0",
-            b"de_dust2\0",
-            b"cstrike\0",
-            b"Counter-Strike\0",
-            b"\x0a\x00",
-            b"\x01\x10",
-        ]
-        .concat()
-    }
-
-    /// The players reply: Sarge with 7 points.
-    fn players() -> Vec<u8> {
-        [
-            H,
-            b"D\x01",
-            b"\x00Sarge\0",
-            &7i32.to_le_bytes(),
-            &12.5f32.to_le_bytes(),
-        ]
-        .concat()
-    }
-
     fn spawn_status(client: &Client) -> tokio::task::JoinHandle<Result<Status, Error>> {
         let client = client.clone();
         tokio::spawn(async move { client.status().await })
@@ -1241,17 +1206,6 @@ mod goldsrc_tests {
         let request = server.request().await;
         assert_eq!(request.bytes, a2s::players_request(None));
         request.reply(&players());
-    }
-
-    fn assert_lan_party(status: Status) {
-        assert_eq!(status.name.as_deref(), Some("LAN Party #1"));
-        assert_eq!(status.map.as_deref(), Some("de_dust2"));
-        assert_eq!(status.max_players, Some(16));
-        assert_eq!(status.players.len(), 1);
-        assert_eq!(status.players[0].name, "Sarge");
-        assert_eq!(status.players[0].score, Some(7));
-        assert_eq!(status.players[0].ping, None);
-        assert!(status.vars.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1288,8 +1242,7 @@ mod goldsrc_tests {
     async fn goldsrc_status_survives_four_slow_round_trips() {
         let (client, mut server) = client();
         let call = spawn_status(&client);
-        let challenge = b"\xff\xff\xff\xffA\x01\x02\x03\x04";
-        let replies = [&challenge[..], &info(), &challenge[..], &players()];
+        let replies = [CH, &info(), CH, &players()];
         for reply in replies {
             let request = server.request().await;
             sleep_until(request.at + ms(450)).await;
@@ -1302,7 +1255,7 @@ mod goldsrc_tests {
     async fn goldsrc_banned_status_is_auth_and_not_retried() {
         let (client, mut server) = client();
         let call = spawn_status(&client);
-        server.request().await.reply(BANNED);
+        server.request().await.reply(BAN_NOTICE);
         assert_eq!(call.await.unwrap(), Err(Error::Auth));
         sleep(ms(5000)).await;
         assert!(server.try_request().is_none());

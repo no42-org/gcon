@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub(crate) mod packet;
 pub(crate) mod split;
 
@@ -209,6 +211,7 @@ async fn ask<T>(
 mod tests {
     use super::*;
     use crate::net::fake::{self, FakeServer, fake};
+    use fixtures::{BAN_NOTICE, C, CH, assert_lan_party, frag, info, old, players, print};
     use packet::CHALLENGE_REQUEST;
     use tokio::task::JoinHandle;
     use tokio::time::{sleep, sleep_until};
@@ -257,24 +260,8 @@ mod tests {
         }
     }
 
-    /// The challenge reply for 42.
-    const C: &[u8] = b"\xff\xff\xff\xffchallenge rcon 42\n\0";
-
-    fn print(text: &str) -> Vec<u8> {
-        [b"\xff\xff\xff\xffl", text.as_bytes(), b"\0\0"].concat()
-    }
-
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
-    }
-
-    /// Fragment `index` of `total` of split datagram `id`.
-    fn frag(id: i32, index: u8, total: u8, payload: &[u8]) -> Vec<u8> {
-        let mut out = b"\xfe\xff\xff\xff".to_vec();
-        out.extend_from_slice(&id.to_le_bytes());
-        out.push(index << 4 | total);
-        out.extend_from_slice(payload);
-        out
     }
 
     /// Runs the command `status` with password `secret` on a fake server.
@@ -394,10 +381,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ban_notice_answers_the_challenge_request() {
         let (task, mut server) = run(5000);
-        server
-            .request()
-            .await
-            .reply(b"\xff\xff\xff\xfflYou have been banned from this server.\n\0");
+        server.request().await.reply(BAN_NOTICE);
         assert_eq!(task.await.unwrap(), Ok(Reply::Refused));
         assert!(server.try_request().is_none());
     }
@@ -542,70 +526,10 @@ mod tests {
         assert_eq!(single(b"hello").await, Err(Error::Protocol));
     }
 
-    const H: &[u8] = b"\xff\xff\xff\xff";
-    const CH: &[u8] = b"\xff\xff\xff\xffA\x01\x02\x03\x04";
-
-    /// The new info reply: "LAN Party #1" on de_dust2, 16 slots.
-    fn info() -> Vec<u8> {
-        [
-            H,
-            b"I\x30",
-            b"LAN Party #1\0",
-            b"de_dust2\0",
-            b"cstrike\0",
-            b"Counter-Strike\0",
-            b"\x0a\x00",
-            b"\x05\x10\x00dl\x00\x01",
-            b"1.1.2.7\0",
-            b"\x80\x87\x69",
-        ]
-        .concat()
-    }
-
-    /// The old info reply for the same server.
-    fn old() -> Vec<u8> {
-        [
-            H,
-            b"m",
-            b"10.0.0.5:27015\0",
-            b"LAN Party #1\0",
-            b"de_dust2\0",
-            b"cstrike\0",
-            b"Counter-Strike\0",
-            b"\x05\x10\x30dl\x00\x00\x01\x00",
-        ]
-        .concat()
-    }
-
-    /// The players reply: Sarge with 7, J\u{f6}rg with -3.
-    fn players() -> Vec<u8> {
-        [
-            H,
-            b"D\x02",
-            b"\x00Sarge\0",
-            &7i32.to_le_bytes(),
-            &12.5f32.to_le_bytes(),
-            b"\x01J\xc3\xb6rg\0",
-            &(-3i32).to_le_bytes(),
-            &0f32.to_le_bytes(),
-        ]
-        .concat()
-    }
-
     fn run_status() -> (JoinHandle<Result<Status, Error>>, FakeServer) {
         let (net, server) = fake();
         let task = tokio::spawn(async move { status(net.open("h", 1).await?, ms(500)).await });
         (task, server)
-    }
-
-    fn assert_lan_party(status: Status) {
-        assert_eq!(status.name.as_deref(), Some("LAN Party #1"));
-        assert_eq!(status.map.as_deref(), Some("de_dust2"));
-        assert_eq!(status.max_players, Some(16));
-        let names: Vec<_> = status.players.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["Sarge", "J\u{f6}rg"]);
-        assert_eq!(status.players[1].score, Some(-3));
-        assert!(status.vars.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -671,10 +595,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ban_notice_is_auth() {
         let (task, mut server) = run_status();
-        server
-            .request()
-            .await
-            .reply(b"\xff\xff\xff\xfflYou have been banned from this server.\n\0");
+        server.request().await.reply(BAN_NOTICE);
         assert_eq!(task.await.unwrap(), Err(Error::Auth));
     }
 
@@ -682,10 +603,7 @@ mod tests {
     async fn ban_notice_answering_the_players_request_is_auth() {
         let (task, mut server) = run_status();
         server.request().await.reply(&info());
-        server
-            .request()
-            .await
-            .reply(b"\xff\xff\xff\xfflYou have been banned from this server.\n\0");
+        server.request().await.reply(BAN_NOTICE);
         assert_eq!(task.await.unwrap(), Err(Error::Auth));
     }
 

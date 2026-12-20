@@ -67,14 +67,7 @@ impl Reassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn frag(id: i32, index: u8, total: u8, payload: &[u8]) -> Vec<u8> {
-        let mut out = SPLIT_HEADER.to_vec();
-        out.extend_from_slice(&id.to_le_bytes());
-        out.push(index << 4 | total);
-        out.extend_from_slice(payload);
-        out
-    }
+    use crate::goldsrc::fixtures::frag;
 
     #[test]
     fn whole_datagrams_pass_through() {

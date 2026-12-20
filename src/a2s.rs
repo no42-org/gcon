@@ -133,6 +133,7 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goldsrc::fixtures::{self, BAN_NOTICE, info, old};
 
     const H: &[u8] = b"\xff\xff\xff\xff";
     fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -165,65 +166,23 @@ mod tests {
     }
 
     #[test]
-    fn new_info() {
-        let d = cat(&[
-            H,
-            b"I\x30",
-            b"LAN Party #1\0",
-            b"de_dust2\0",
-            b"cstrike\0",
-            b"Counter-Strike\0",
-            b"\x0a\x00",
-            b"\x05\x10\x00dl\x00\x01",
-            b"1.1.2.7\0",
-            b"\x80\x87\x69",
-        ]);
-        assert_eq!(
-            parse(&d),
-            Ok(Answer::Info(Info {
-                name: "LAN Party #1".into(),
-                map: "de_dust2".into(),
-                max_players: 16
-            }))
-        );
-    }
-
-    #[test]
-    fn old_info() {
-        let d = cat(&[
-            H,
-            b"m",
-            b"10.0.0.5:27015\0",
-            b"LAN Party #1\0",
-            b"de_dust2\0",
-            b"cstrike\0",
-            b"Counter-Strike\0",
-            b"\x05\x10\x30dl\x00\x00\x01\x00",
-        ]);
-        assert_eq!(
-            parse(&d),
-            Ok(Answer::Info(Info {
-                name: "LAN Party #1".into(),
-                map: "de_dust2".into(),
-                max_players: 16
-            }))
-        );
+    fn new_and_old_info() {
+        for d in [info(), old()] {
+            assert_eq!(
+                parse(&d),
+                Ok(Answer::Info(Info {
+                    name: "LAN Party #1".into(),
+                    map: "de_dust2".into(),
+                    max_players: 16
+                }))
+            );
+        }
     }
 
     #[test]
     fn players() {
-        let d = cat(&[
-            H,
-            b"D\x02",
-            b"\x00Sarge\0",
-            &7i32.to_le_bytes(),
-            &12.5f32.to_le_bytes(),
-            b"\x01J\xc3\xb6rg\0",
-            &(-3i32).to_le_bytes(),
-            &0f32.to_le_bytes(),
-        ]);
         assert_eq!(
-            parse(&d),
+            parse(&fixtures::players()),
             Ok(Answer::Players(vec![
                 Player {
                     name: "Sarge".into(),
@@ -288,7 +247,7 @@ mod tests {
     #[test]
     fn print() {
         assert_eq!(
-            parse(b"\xff\xff\xff\xfflYou have been banned from this server.\n\0"),
+            parse(BAN_NOTICE),
             Ok(Answer::Print(
                 "You have been banned from this server.\n".into()
             ))
