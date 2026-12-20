@@ -64,6 +64,9 @@ States:
 - **verified**: `make integration` passes against a real server.
 - **source-checked**: the packet format and reply strings were read in engine source. No server was run.
   The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
+  For GoldSrc this covers RCON only.
+  GoldSrc `status()` follows the Valve Developer Wiki and is unverified.
+  It is unknown whether a server with `sv_lan 1` answers the status query.
 - **untested**: the values are assumed.
 
 `docs/quake-dialects.md` and `docs/goldsrc.md` list every value and where it came from.
@@ -106,7 +109,8 @@ A call can wait for the gap before it sends.
 ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
 gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
-A password must be printable ASCII without a space, `"`, `//` or `/*`.
+A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
+A GoldSrc password cannot hold `"`, a line break or NUL.
 
 A GoldSrc server bans an address for good after 5 wrong passwords in 30 seconds.
 gcon sends a rejected password once and then latches.
