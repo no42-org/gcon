@@ -19,6 +19,7 @@ mod net;
 mod protocol;
 #[cfg(feature = "quake")]
 mod quake;
+mod reply;
 mod status;
 mod text;
 

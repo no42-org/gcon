@@ -10,15 +10,11 @@ pub(crate) mod status;
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
 use crate::quake::dialect::{Dialect, Quoting};
+use crate::reply::{self, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
-
-/// Silence that ends an RCON reply. The protocol does not mark the last datagram.
-pub(crate) const QUIET: Duration = Duration::from_millis(100);
-/// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
-const MAX_REPLY: usize = 1 << 20;
+use tokio::time::Instant;
 
 /// The command and password as the game's bytes, or why they cannot be sent.
 /// Checks the command, then the password, then the datagram length.
@@ -77,19 +73,11 @@ pub(crate) fn quote(d: &Dialect, value: &str) -> Result<String, Error> {
     }
 }
 
-/// The next datagram, or `None` if none arrives before `at`.
-async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error> {
-    match timeout_at(at, socket.recv()).await {
-        Ok(datagram) => datagram.map(Some),
-        Err(_) => Ok(None),
-    }
-}
-
 /// Sends one RCON command on `socket` and collects the reply. Closes the socket on return.
 /// Waits up to `deadline` after the send for the first datagram.
 /// The reply ends when no datagram arrives for `QUIET`.
 /// `Error::Timeout` if nothing arrives, or if datagrams keep arriving until `deadline`.
-/// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds `MAX_REPLY`.
+/// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds 1 MiB.
 pub(crate) async fn command(
     socket: Socket,
     d: &Dialect,
@@ -98,30 +86,10 @@ pub(crate) async fn command(
     deadline: Duration,
 ) -> Result<Reply, Error> {
     socket.send(&packet::command(d, password, command)).await?;
-    // A huge timeout such as `Duration::MAX` overflows `Instant`, so it means "about never".
-    let now = Instant::now();
-    let deadline_at = now
-        .checked_add(deadline)
-        .unwrap_or(now + Duration::from_secs(30 * 365 * 24 * 3600));
-
-    let mut bytes = Vec::new();
-    let mut next_by = deadline_at;
-    loop {
-        match recv_by(&socket, next_by).await? {
-            Some(datagram) => {
-                bytes.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
-                if bytes.len() > MAX_REPLY {
-                    return Err(Error::Protocol);
-                }
-                next_by = (Instant::now() + QUIET).min(deadline_at);
-            }
-            // `next_by` is below the deadline only after a datagram, so this
-            // is the quiet period ending the reply. At the deadline the reply
-            // is still running, or never began.
-            None if next_by < deadline_at => break,
-            None => return Err(Error::Timeout),
-        }
-    }
+    let bytes = reply::collect(&socket, reply::deadline_at(deadline), |datagram| {
+        Ok(Some(packet::payload(d.reply_header, &datagram)?.to_vec()))
+    })
+    .await?;
     Ok(classify(d, text::decode(&bytes)))
 }
 
@@ -151,6 +119,7 @@ mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, fake};
     use crate::quake::dialect::{QUAKE2, QUAKE3, QUAKEWORLD};
+    use crate::reply::QUIET;
     use tokio::task::JoinHandle;
     use tokio::time::sleep;
 
