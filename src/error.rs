@@ -50,7 +50,7 @@ const EHOSTDOWN: i32 = 112;
 const EHOSTDOWN: i32 = 64;
 
 impl From<std::io::Error> for Error {
-    /// Refused, reset, unreachable and down mean no server answered, so they map to `Timeout`.
+    /// Refused, reset, unreachable, down and timed out mean no server answered, so they map to `Timeout`.
     fn from(err: std::io::Error) -> Self {
         #[cfg(unix)]
         if err.raw_os_error() == Some(EHOSTDOWN) {
@@ -63,7 +63,8 @@ impl From<std::io::Error> for Error {
             | ErrorKind::BrokenPipe
             | ErrorKind::HostUnreachable
             | ErrorKind::NetworkUnreachable
-            | ErrorKind::NetworkDown => Error::Timeout,
+            | ErrorKind::NetworkDown
+            | ErrorKind::TimedOut => Error::Timeout,
             kind => Error::Io(kind),
         }
     }
@@ -74,7 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refused_reset_closed_and_unreachable_are_timeouts() {
+    fn refused_reset_closed_unreachable_and_timed_out_are_timeouts() {
         use std::io::ErrorKind::*;
         for kind in [
             ConnectionRefused,
@@ -84,6 +85,7 @@ mod tests {
             HostUnreachable,
             NetworkUnreachable,
             NetworkDown,
+            TimedOut,
         ] {
             assert_eq!(Error::from(std::io::Error::from(kind)), Error::Timeout);
         }
