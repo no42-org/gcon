@@ -10,25 +10,38 @@
 
 use super::Network;
 use crate::Error;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 
 /// A network with one scripted server. Every `open` gives a socket of its own.
 pub(crate) fn fake() -> (Network, FakeServer) {
     let (to_server, requests) = mpsc::unbounded_channel();
+    let open_delay = Arc::new(std::sync::Mutex::new(Duration::ZERO));
     (
-        Network::Fake(FakeNetwork { to_server }),
-        FakeServer { requests },
+        Network::Fake(FakeNetwork {
+            to_server,
+            open_delay: open_delay.clone(),
+        }),
+        FakeServer {
+            requests,
+            open_delay,
+        },
     )
 }
 
 #[derive(Clone)]
 pub(crate) struct FakeNetwork {
     to_server: mpsc::UnboundedSender<Request>,
+    /// How long `open` takes, like a slow name lookup.
+    open_delay: Arc<std::sync::Mutex<Duration>>,
 }
 
 impl FakeNetwork {
-    pub(super) fn open(&self, host: &str, port: u16) -> FakeSocket {
+    pub(super) async fn open(&self, host: &str, port: u16) -> FakeSocket {
+        let delay = *self.open_delay.lock().unwrap();
+        sleep(delay).await;
         let (back, inbox) = mpsc::unbounded_channel();
         FakeSocket {
             host: host.to_string(),
@@ -76,9 +89,15 @@ impl FakeSocket {
 
 pub(crate) struct FakeServer {
     requests: mpsc::UnboundedReceiver<Request>,
+    open_delay: Arc<std::sync::Mutex<Duration>>,
 }
 
 impl FakeServer {
+    /// Makes every later `open` on the client network take `delay`. Starts at zero.
+    pub(crate) fn set_open_delay(&self, delay: Duration) {
+        *self.open_delay.lock().unwrap() = delay;
+    }
+
     /// Waits for the next datagram any client socket sends.
     pub(crate) async fn request(&mut self) -> Request {
         self.requests

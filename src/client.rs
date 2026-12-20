@@ -5,7 +5,7 @@
 
 //! The public client: ordering, pacing, deadlines and the password latch.
 
-use crate::net::Network;
+use crate::net::{Network, Socket};
 use crate::quake::dialect::{Dialect, Quoting};
 use crate::quake::{self, Reply};
 use crate::{Error, Game, text};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -97,13 +97,10 @@ impl Client {
         let password = encode_password(&self.server.password)?;
         self.check_latch()?;
 
-        let network = self.network.clone();
-        let timeout = self.timeout;
+        let deadline = self.timeout;
         let latched = self.latched.clone();
-        let exchange = async move {
-            let reply =
-                quake::command(&network, &host, port, dialect, &password, &command, timeout)
-                    .await?;
+        let exchange = move |socket| async move {
+            let reply = quake::command(socket, dialect, &password, &command, deadline).await?;
             match reply {
                 Reply::Text(text) => Ok(text),
                 Reply::BadPassword => {
@@ -114,7 +111,8 @@ impl Client {
             }
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
-        self.send_in_turn(|| self.check_latch(), exchange).await
+        self.send_in_turn(host, port, || self.check_latch(), exchange)
+            .await
     }
 
     /// Quotes `value` so the game reads it as one console argument.
@@ -140,39 +138,53 @@ impl Client {
     }
 
     /// The host and port to send to, or `Invalid` for a malformed address.
-    fn target(&self) -> Result<(String, u16), Error> {
-        self.server
-            .target
-            .clone()
-            .ok_or(Error::Invalid("malformed address"))
-    }
-
-    fn check_latch(&self) -> Result<(), Error> {
-        match self.latched.load(Ordering::Relaxed) {
-            true => Err(Error::Auth),
-            false => Ok(()),
+    fn target(&self) -> Result<(&str, u16), Error> {
+        match &self.server.target {
+            Some((host, port)) => Ok((host, *port)),
+            None => Err(Error::Invalid("malformed address")),
         }
     }
 
-    /// Runs `exchange` as this client's next send.
+    fn check_latch(&self) -> Result<(), Error> {
+        if self.latched.load(Ordering::Relaxed) {
+            Err(Error::Auth)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Runs `exchange` on a socket to `host:port` as this client's next send.
     ///
     /// Waits for the turn, which comes after all earlier calls on this client and its clones.
     /// Then calls `admit`, whose error ends the call with nothing sent.
     /// Then waits until the game's pacing has passed since the previous send.
-    /// Dropping the returned future up to here leaves the queue and sends nothing.
+    /// Then opens the socket, which resolves the host name. An open that takes longer
+    /// than the client's timeout is `Error::Timeout`.
+    /// Dropping the returned future up to here, or any error so far, sends nothing.
     /// `exchange` then runs in a task of its own that keeps the turn until it ends,
     /// so it finishes even if the returned future is dropped.
-    async fn send_in_turn<T: Send + 'static>(
+    async fn send_in_turn<T, F>(
         &self,
+        host: &str,
+        port: u16,
         admit: impl FnOnce() -> Result<(), Error>,
-        exchange: impl Future<Output = Result<T, Error>> + Send + 'static,
-    ) -> Result<T, Error> {
+        exchange: impl FnOnce(Socket) -> F,
+    ) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, Error>> + Send + 'static,
+    {
         let mut turn = self.turn.clone().lock_owned().await;
         admit()?;
         if let Some(last_send) = *turn {
             sleep_until(last_send + self.server.game.profile().pacing).await;
         }
+        let socket = timeout(self.timeout, self.network.open(host, port))
+            .await
+            .map_err(|_| Error::Timeout)??;
+        // The exchange sends at once on an open socket, so this is the time of the send.
         *turn = Some(Instant::now());
+        let exchange = exchange(socket);
         let task = tokio::spawn(async move {
             let result = exchange.await;
             drop(turn);
@@ -273,7 +285,7 @@ pub enum Event {
 mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, Request, fake};
-    use tokio::time::{sleep, timeout};
+    use tokio::time::sleep;
 
     const P: &[u8] = b"\xff\xff\xff\xffprint\n";
     fn print(text: &str) -> Vec<u8> {
@@ -414,6 +426,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn gap_counts_from_the_send_when_opening_is_slow() {
+        let (client, mut server) = client(Game::Quake3);
+        server.set_open_delay(ms(300));
+        let calls = spawn_all(&client, &["a", "b"]);
+        let a = server.request().await;
+        server.set_open_delay(Duration::ZERO);
+        a.reply(&print(""));
+        let b = server.request().await;
+        b.reply(&print(""));
+        assert_eq!(b.at - a.at, ms(1000));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_open_times_out() {
+        let (client, mut server) = client(Game::Quake3);
+        let client = client.with_timeout(ms(1000));
+        server.set_open_delay(ms(2000));
+        let before = Instant::now();
+        assert_eq!(client.command("a").await, Err(Error::Timeout));
+        assert_eq!(Instant::now() - before, ms(1000));
+        assert!(server.try_request().is_none());
+        server.set_open_delay(Duration::ZERO);
+        let before = Instant::now();
+        let (result, b) = answered(&client, &mut server, "b", &print("")).await;
+        assert_eq!(result, Ok("".into()));
+        assert_eq!(b.at, before);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn deadline_starts_at_the_send() {
         let (client, mut server) = client(Game::Quake3);
         let mut calls = spawn_all(&client, &["a", "b"]).into_iter();
@@ -448,6 +492,24 @@ mod tests {
         request.reply(&print(""));
         assert_eq!(a.pop().unwrap().await.unwrap(), Err(Error::Timeout));
         assert_eq!(c.pop().unwrap().await.unwrap(), Ok("".into()));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_during_the_gap_never_runs() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, a) = answered(&client, &mut server, "a", &print("")).await;
+        assert_eq!(result, Ok("".into()));
+        assert!(
+            timeout(ms(500) - (Instant::now() - a.at), client.command("b"))
+                .await
+                .is_err()
+        );
+        assert_eq!(Instant::now() - a.at, ms(500));
+        let (result, c) = answered(&client, &mut server, "c", &print("")).await;
+        assert_eq!(c.bytes, rcon("c"));
+        assert_eq!(c.at - a.at, ms(1000));
+        assert_eq!(result, Ok("".into()));
         assert!(server.try_request().is_none());
     }
 

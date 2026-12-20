@@ -7,7 +7,7 @@ pub(crate) mod dialect;
 pub(crate) mod packet;
 pub(crate) mod status;
 
-use crate::net::{Network, Socket};
+use crate::net::Socket;
 use crate::quake::dialect::Dialect;
 use crate::status::Status;
 use crate::{Error, text};
@@ -32,21 +32,18 @@ async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error>
     }
 }
 
-/// Sends one RCON command on a socket of its own and collects the reply.
+/// Sends one RCON command on `socket` and collects the reply. Closes the socket on return.
 /// Waits up to `deadline` after the send for the first datagram.
 /// The reply ends when no datagram arrives for `QUIET`.
 /// `Error::Timeout` if nothing arrives, or if datagrams keep arriving until `deadline`.
 /// `Error::Protocol` if any datagram has the wrong header.
 pub(crate) async fn command(
-    net: &Network,
-    host: &str,
-    port: u16,
+    socket: Socket,
     d: &Dialect,
     password: &[u8],
     command: &[u8],
     deadline: Duration,
 ) -> Result<Reply, Error> {
-    let socket = net.open(host, port).await?;
     socket.send(&packet::command(d, password, command)).await?;
     let deadline_at = Instant::now() + deadline;
 
@@ -79,15 +76,9 @@ fn classify(d: &Dialect, text: String) -> Reply {
     }
 }
 
-/// Sends one status query on a socket of its own and waits up to `wait` for the reply datagram.
-pub(crate) async fn status(
-    net: &Network,
-    host: &str,
-    port: u16,
-    d: &Dialect,
-    wait: Duration,
-) -> Result<Status, Error> {
-    let socket = net.open(host, port).await?;
+/// Sends one status query on `socket` and waits up to `wait` for the reply datagram.
+/// Closes the socket on return.
+pub(crate) async fn status(socket: Socket, d: &Dialect, wait: Duration) -> Result<Status, Error> {
     socket.send(&packet::status(d)).await?;
     let datagram = recv_by(&socket, Instant::now() + wait)
         .await?
@@ -118,14 +109,15 @@ mod tests {
     ) -> (JoinHandle<Result<Reply, Error>>, FakeServer) {
         let (net, server) = fake();
         let task = tokio::spawn(async move {
-            command(&net, "h", 1, d, b"secret", b"status", ms(deadline_ms)).await
+            let socket = net.open("h", 1).await?;
+            command(socket, d, b"secret", b"status", ms(deadline_ms)).await
         });
         (task, server)
     }
 
     fn run_status(d: &'static Dialect) -> (JoinHandle<Result<Status, Error>>, FakeServer) {
         let (net, server) = fake();
-        let task = tokio::spawn(async move { status(&net, "h", 1, d, ms(500)).await });
+        let task = tokio::spawn(async move { status(net.open("h", 1).await?, d, ms(500)).await });
         (task, server)
     }
 
