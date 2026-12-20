@@ -92,7 +92,9 @@ Both return `Error::Auth`, and the client then sends no more commands.
 
 The password latch never clears.
 Make a new `Client` once the password is fixed.
-A reply whose whole text is the server's rejection line also sets the latch, because the protocol cannot tell the two apart.
+Output that looks like the server's rejection line also sets the latch, because the protocol cannot tell the two apart.
+For the Quake family that is a reply whose whole text is the line.
+For GoldSrc it is a reply whose first datagram starts with the line `Bad rcon_password.`.
 Replies carry no proof of origin, so someone who can forge the server's address can set the latch or fake a status.
 
 The client spaces its sends to one server.

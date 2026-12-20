@@ -88,15 +88,24 @@ These follow from the facts.
 | A password with `"`, a line break or NUL is refused | it cannot be sent in quotes |
 
 Replies map as follows.
-The client compares the whole text, after the trailing NULs are removed.
+The first whole print datagram of a command reply decides, after split fragments are joined and the trailing NULs are removed.
+A rejection returns at once, without waiting for the quiet period.
+A later datagram, a timeout or a protocol error does not change it.
 
-| Text | Result | Latches |
+| First datagram | Result | Latches |
 |---|---|---|
-| `Bad rcon_password.\n` | `Error::Auth` | yes |
+| exactly `Bad rcon_password.\n` | `Error::Auth` | yes |
 | `Bad rcon_password.\nNo password set for this server.\n` | `Error::Auth` | no |
 | `Bad rcon_password.\nNo privilege.\n` | `Error::Auth` | no |
-| `You have been banned from this server.\n` | `Error::Auth` | no |
-| anything else | `Ok(text)` | |
+| `Bad rcon_password.\nBad challenge.\n` | `Error::Auth` | no |
+| `Bad rcon_password.\n` followed by any other text | `Error::Auth`, failing closed | yes |
+| exactly `You have been banned from this server.\n` | `Error::Auth` | no |
+| anything else | `Ok(text)`, collected until 100 ms pass without a datagram | |
+
+The `Bad challenge.` text exists in `SV_Rcon`, but ReHLDS cannot reach that code.
+It is mapped because Valve's closed build was not checked.
+The same words in a later datagram, or after other text in the first one, stay output.
+The cost: a command whose own output starts with the line `Bad rcon_password.` is read as a rejection and latches the client.
 
 ## State of the games
 

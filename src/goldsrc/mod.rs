@@ -15,6 +15,7 @@ use crate::status::Status;
 use crate::text::decode_utf8;
 use packet::Datagram;
 use split::Reassembler;
+use std::ops::ControlFlow;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -56,6 +57,8 @@ pub(crate) fn quote(value: &str) -> Result<String, Error> {
 /// Closes the socket on return. `deadline` covers both steps, from the first send.
 /// `Reply::Refused` without sending the command if the server answers the
 /// challenge request with the ban notice.
+/// A rejection in the first whole datagram of the reply returns at once,
+/// whatever arrives after it. See [`rejection`].
 /// `Error::Timeout` if a step gets no answer in time, or the reply runs until the deadline.
 /// `Error::Protocol` for a rejected challenge, any other unexpected datagram,
 /// or a reply above 1 MiB.
@@ -81,28 +84,43 @@ pub(crate) async fn command(
         ))
         .await?;
     let mut split = Reassembler::default();
-    let bytes = reply::collect(&socket, by, |datagram| {
+    let mut first = true;
+    let collected = reply::collect(&socket, by, |datagram| {
         let Some(whole) = split.push(datagram)? else {
-            return Ok(None);
+            return Ok(ControlFlow::Continue(None));
         };
-        match packet::parse(&whole)? {
-            Datagram::Print(text) => Ok(Some(text.to_vec())),
-            Datagram::Challenge(_) | Datagram::Reject => Err(Error::Protocol),
+        let Datagram::Print(text) = packet::parse(&whole)? else {
+            return Err(Error::Protocol);
+        };
+        if std::mem::take(&mut first) {
+            if let Some(stated) = rejection(text) {
+                return Ok(ControlFlow::Break(stated));
+            }
         }
+        Ok(ControlFlow::Continue(Some(text.to_vec())))
     })
     .await?;
-    Ok(classify(&bytes))
+    Ok(match collected {
+        ControlFlow::Break(rejection) => rejection,
+        ControlFlow::Continue(bytes) => Reply::Text(decode_utf8(&bytes)),
+    })
 }
 
-/// The reply text, with the fixed rejections told apart.
-/// Only a whole reply counts, so the same words inside other output stay text.
-fn classify(bytes: &[u8]) -> Reply {
-    match bytes {
-        b"Bad rcon_password.\n" => Reply::BadPassword,
-        b"Bad rcon_password.\nNo password set for this server.\n"
-        | b"Bad rcon_password.\nNo privilege.\n"
-        | BANNED => Reply::Refused,
-        _ => Reply::Text(decode_utf8(bytes)),
+/// The rejection that `first`, the text of the first whole datagram of a command
+/// reply, states. `None` for ordinary output.
+/// The same words later in the reply, or after other text, are output.
+/// Output that itself starts with the line `Bad rcon_password.` reads as a rejection.
+fn rejection(first: &[u8]) -> Option<Reply> {
+    if first == BANNED {
+        return Some(Reply::Refused);
+    }
+    match first.strip_prefix(b"Bad rcon_password.\n")? {
+        b"" => Some(Reply::BadPassword),
+        b"No password set for this server.\n" | b"No privilege.\n" | b"Bad challenge.\n" => {
+            Some(Reply::Refused)
+        }
+        // A reason this code does not know. Never send the password again.
+        _ => Some(Reply::BadPassword),
     }
 }
 
@@ -184,7 +202,7 @@ mod tests {
     use crate::net::fake::{self, FakeServer, fake};
     use packet::CHALLENGE_REQUEST;
     use tokio::task::JoinHandle;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, sleep_until};
 
     #[test]
     fn request_checks() {
@@ -360,6 +378,53 @@ mod tests {
             single(&print("x\nBad rcon_password.\n")).await,
             Ok(Reply::Text("x\nBad rcon_password.\n".into()))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_password_near_the_deadline_is_still_a_rejection() {
+        let (task, mut server) = run(5000);
+        let challenge = server.request().await;
+        challenge.reply(C);
+        let rcon = server.request().await;
+        sleep_until(challenge.at + ms(4950)).await;
+        rcon.reply(&print("Bad rcon_password.\n"));
+        assert_eq!(task.await.unwrap(), Ok(Reply::BadPassword));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_password_followed_by_junk_is_still_a_rejection() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        rcon.reply(&print("Bad rcon_password.\n"));
+        sleep(ms(10)).await;
+        rcon.reply(b"hello");
+        assert_eq!(task.await.unwrap(), Ok(Reply::BadPassword));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_challenge_text_is_refused() {
+        assert_eq!(
+            single(&print("Bad rcon_password.\nBad challenge.\n")).await,
+            Ok(Reply::Refused)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unknown_text_after_the_rejection_line_fails_closed() {
+        assert_eq!(
+            single(&print("Bad rcon_password.\nSomething new.\n")).await,
+            Ok(Reply::BadPassword)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rejection_is_decided_without_the_quiet_wait() {
+        let (task, mut server) = run(5000);
+        let rcon = challenged(&mut server).await;
+        let arrived = Instant::now();
+        rcon.reply(&print("Bad rcon_password.\n"));
+        assert_eq!(task.await.unwrap(), Ok(Reply::BadPassword));
+        assert_eq!(Instant::now(), arrived);
     }
 
     #[tokio::test(start_paused = true)]

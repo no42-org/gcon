@@ -13,6 +13,8 @@ use crate::quake::dialect::{Dialect, Quoting};
 use crate::reply::{self, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 /// The command and password as the game's bytes, or why they cannot be sent.
@@ -85,10 +87,12 @@ pub(crate) async fn command(
     deadline: Duration,
 ) -> Result<Reply, Error> {
     socket.send(&packet::command(d, password, command)).await?;
-    let bytes = reply::collect(&socket, reply::deadline_at(deadline), |datagram| {
-        Ok(Some(packet::payload(d.reply_header, &datagram)?.to_vec()))
-    })
-    .await?;
+    let ControlFlow::Continue(bytes) =
+        reply::collect::<Infallible>(&socket, reply::deadline_at(deadline), |datagram| {
+            let payload = packet::payload(d.reply_header, &datagram)?;
+            Ok(ControlFlow::Continue(Some(payload.to_vec())))
+        })
+        .await?;
     Ok(classify(d, text::decode(&bytes)))
 }
 

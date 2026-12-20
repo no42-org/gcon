@@ -109,8 +109,12 @@ impl Client {
     /// The latch makes gcon send a rejected password only once.
     /// A ban, a missing privilege or a missing server password does not latch.
     /// The next command asks the server again.
-    /// A reply whose whole text is the server's rejection line also latches,
+    /// Output that looks like the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
+    /// For the Quake family that is a reply whose whole text is the line.
+    /// For GoldSrc it is a reply whose first datagram starts with the line
+    /// `Bad rcon_password.`. Such a rejection counts even if the reply then
+    /// times out or holds a broken datagram.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
@@ -1096,6 +1100,22 @@ mod goldsrc_tests {
         let (client, mut server) = client();
         let bad = print("Bad rcon_password.\n");
         let (result, _, _) = answered(&client, &mut server, "a", &bad).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn goldsrc_bad_password_near_the_deadline_latches() {
+        let (client, mut server) = client();
+        let client = client.with_timeout(ms(100));
+        let (result, ()) = tokio::join!(client.command("a"), async {
+            let challenge = server.request().await;
+            challenge.reply(C);
+            let rcon = server.request().await;
+            sleep(ms(50)).await;
+            rcon.reply(&print("Bad rcon_password.\n"));
+        });
         assert_eq!(result, Err(Error::Auth));
         assert_eq!(client.command("b").await, Err(Error::Auth));
         assert!(server.try_request().is_none());

@@ -7,6 +7,7 @@
 
 use crate::Error;
 use crate::net::Socket;
+use std::ops::ControlFlow;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
@@ -32,22 +33,25 @@ pub(crate) fn deadline_at(deadline: Duration) -> Instant {
 }
 
 /// Collects reply text until no datagram arrives for `QUIET`.
-/// `text_of` gives the text of one datagram, or `None` for a datagram that adds none yet.
+/// `text_of` looks at each datagram. `Continue` gives its text, or `None` for a
+/// datagram that adds none yet. `Break` ends the reply at once with its value.
 /// An error from `text_of` ends the reply with that error.
 /// `Error::Timeout` if nothing arrives by `by`, or datagrams keep arriving until `by`.
 /// `Error::Protocol` above 1 MiB.
-pub(crate) async fn collect(
+pub(crate) async fn collect<B>(
     socket: &Socket,
     by: Instant,
-    mut text_of: impl FnMut(Vec<u8>) -> Result<Option<Vec<u8>>, Error>,
-) -> Result<Vec<u8>, Error> {
+    mut text_of: impl FnMut(Vec<u8>) -> Result<ControlFlow<B, Option<Vec<u8>>>, Error>,
+) -> Result<ControlFlow<B, Vec<u8>>, Error> {
     let mut bytes = Vec::new();
     let mut next_by = by;
     loop {
         match recv_by(socket, next_by).await? {
             Some(datagram) => {
-                if let Some(text) = text_of(datagram)? {
-                    bytes.extend_from_slice(&text);
+                match text_of(datagram)? {
+                    ControlFlow::Continue(Some(text)) => bytes.extend_from_slice(&text),
+                    ControlFlow::Continue(None) => {}
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                 }
                 if bytes.len() > MAX_REPLY {
                     return Err(Error::Protocol);
@@ -57,7 +61,7 @@ pub(crate) async fn collect(
             // `next_by` is below `by` only after a datagram, so this is the
             // quiet period ending the reply. At `by` the reply is still
             // running, or never began.
-            None if next_by < by => return Ok(bytes),
+            None if next_by < by => return Ok(ControlFlow::Continue(bytes)),
             None => return Err(Error::Timeout),
         }
     }
