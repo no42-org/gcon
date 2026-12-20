@@ -1,7 +1,7 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
 # SPDX-License-Identifier: MIT
 
-.PHONY: build test check msrv integration hlds
+.PHONY: build test check msrv integration hlds srcds
 
 build:
 	cargo build --all-targets
@@ -35,3 +35,8 @@ integration:
 # The server drops packets above a rate limit per address, so the tests run one at a time.
 hlds:
 	cargo test --test hlds -- --ignored --test-threads=1
+
+# Needs a running Source server. GCON_SRCDS_ADDRESS, GCON_SRCDS_PASSWORD and GCON_SRCDS_GAME name it.
+# The tests use separate clients, which do not pace each other, so they run one at a time.
+srcds:
+	cargo test --test srcds -- --ignored --test-threads=1

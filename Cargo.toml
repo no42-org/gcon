@@ -28,6 +28,11 @@ required-features = ["quake"]
 name = "goldsrc_loopback"
 required-features = ["goldsrc"]
 
+# Scripted Source servers on real TCP and UDP sockets.
+[[test]]
+name = "source_loopback"
+required-features = ["source"]
+
 # A real OpenArena server.
 [[test]]
 name = "openarena"
@@ -37,3 +42,8 @@ required-features = ["quake"]
 [[test]]
 name = "hlds"
 required-features = ["goldsrc"]
+
+# A real Source server (SRCDS).
+[[test]]
+name = "srcds"
+required-features = ["source"]
