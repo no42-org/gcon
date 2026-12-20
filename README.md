@@ -2,9 +2,10 @@
 
 RCON client library for retro game servers, written in Rust.
 It sends console commands and reads server status over UDP.
+Source RCON runs over TCP.
 
-The Quake family and the GoldSrc family are supported in this version.
-Source and BattlEye are planned.
+The Quake, GoldSrc and Source families are supported in this version.
+BattlEye is planned.
 
 ## Run a command and read the status
 
@@ -48,6 +49,15 @@ Without a port, **`Client::new`** uses the game's default port.
 | Day of Defeat | `Game::DayOfDefeat` | source-checked |
 | Team Fortress Classic | `Game::TeamFortressClassic` | source-checked |
 | Other GoldSrc games | `Game::OtherGoldSrc` | source-checked |
+| Counter-Strike: Source | `Game::CounterStrikeSource` | spec-checked |
+| Day of Defeat: Source | `Game::DayOfDefeatSource` | spec-checked |
+| Team Fortress 2 | `Game::TeamFortress2` | spec-checked |
+| Half-Life 2: Deathmatch | `Game::HalfLife2Deathmatch` | spec-checked |
+| Garry's Mod | `Game::GarrysMod` | spec-checked |
+| Left 4 Dead 2 | `Game::Left4Dead2` | spec-checked |
+| Counter-Strike: Global Offensive | `Game::CounterStrikeGlobalOffensive` | spec-checked |
+| Counter-Strike 2 | `Game::CounterStrike2` | spec-checked |
+| Other Source games | `Game::OtherSource` | spec-checked |
 | Jedi Outcast | `Game::JediOutcast` | untested |
 | Urban Terror | `Game::UrbanTerror` | untested |
 | Tremulous | `Game::Tremulous` | untested |
@@ -67,9 +77,11 @@ States:
   For GoldSrc this covers RCON only.
   GoldSrc `status()` follows the Valve Developer Wiki and is unverified.
   It is unknown whether a server with `sv_lan 1` answers the status query.
+- **spec-checked**: coded from Valve's wiki, Valve's public SDK and published captures, not from engine source.
+  No server was run.
 - **untested**: the values are assumed.
 
-`docs/quake-dialects.md` and `docs/goldsrc.md` list every value and where it came from.
+`docs/quake-dialects.md`, `docs/goldsrc.md` and `docs/source.md` list every value and where it came from.
 The verified server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
 
 ## What to know
@@ -98,12 +110,14 @@ Make a new `Client` once the password is fixed.
 Output that looks like the server's rejection line also sets the latch, because the protocol cannot tell the two apart.
 For the Quake family that is a reply whose whole text is the line.
 For GoldSrc it is a reply whose first datagram starts with the line `Bad rcon_password.`.
+Source answers the password apart from any output, so output never latches there.
 Replies carry no proof of origin, so someone who can forge the server's address can set the latch or fake a status.
 
 The client spaces its sends to one server.
 The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.
 Medal of Honor Allied Assault also gets 1000 ms, because it is untested.
 The gap is 600 ms for Quake 2 and QuakeWorld.
+Source commands are 100 ms apart, and Source status queries 1500 ms.
 A call can wait for the gap before it sends.
 
 ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
@@ -130,9 +144,37 @@ Two programs on one address share that budget.
 Output of an alias or `exec` does not come back.
 GoldSrc status has no ping and no variables.
 
-A command's output ends after 100 ms without a datagram.
+A Quake-family or GoldSrc command's output ends after 100 ms without a datagram.
 Output that pauses for longer is cut, and the call still returns it as complete.
 A lost packet of a long GoldSrc reply leaves a hole in the text, and gcon cannot tell.
+
+Source RCON keeps one TCP connection per client and opens it again when the server closed it.
+A rejected password is sent once.
+A server without a password counts as a rejection too.
+A server that closes the connection right after the password gives `Error::Auth`.
+That can be a ban.
+The next command tries again.
+Source 1 bans after 5 wrong passwords in 30 seconds or 10 in total.
+CS2 locks an address out after 5 until it restarts.
+
+A Source command is at most 510 bytes and a password at most 1010.
+The server bans for larger packets.
+`changelevel` returns its reply even when the server then drops the connection.
+A Source `Error::Timeout` means no reply packet was seen, also when the server closed the connection first.
+The command may have run, and gcon never sends it twice.
+
+CS:GO and CS2 need `-usercon` on the server's command line.
+CS2 can repeat old output after another RCON client disconnects.
+Use one client per server.
+The server logs every command with the sender's address.
+
+`;` splits a Source command line.
+Put player names through `quote`.
+A name with a double quote cannot be quoted.
+Use the player's `#userid`.
+
+Compressed A2S replies of very old servers are not supported.
+A server that hides its players, such as CS:GO with `host_players_show 0`, gives a status with an empty player list after 2 seconds.
 
 ## Develop
 
@@ -166,3 +208,16 @@ GCON_HLDS_ADDRESS=192.168.1.20:27015 GCON_HLDS_PASSWORD=secret make hlds
 ```
 
 The tests never send a wrong password, because a real server counts it toward a ban.
+
+Run the tests against a Source server that you start yourself.
+Set `GCON_SRCDS_ADDRESS` to its address and `GCON_SRCDS_PASSWORD` to its RCON password.
+Set `GCON_SRCDS_GAME` to the `Game` variant, such as `CounterStrike2`.
+Without it the tests use `OtherSource`:
+
+```sh
+GCON_SRCDS_ADDRESS=192.168.1.20:27015 GCON_SRCDS_PASSWORD=secret GCON_SRCDS_GAME=CounterStrike2 make srcds
+```
+
+All command steps run on one client, so a wrong password is sent only once.
+The tests never send a wrong password on purpose.
+`docs/source.md` shows how to start a small Half-Life 2: Deathmatch server for them.
