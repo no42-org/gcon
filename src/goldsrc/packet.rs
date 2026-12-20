@@ -13,6 +13,7 @@ pub(crate) const MAX_CHALLENGE_DIGITS: usize = 10;
 const HEADER: &[u8] = b"\xff\xff\xff\xff";
 const CHALLENGE_PREFIX: &[u8] = b"challenge rcon ";
 
+/// The datagram that asks the server for an RCON challenge.
 pub(crate) const CHALLENGE_REQUEST: &[u8] = b"\xff\xff\xff\xffchallenge rcon\n";
 
 /// A whole datagram from the server on an RCON socket, classified.

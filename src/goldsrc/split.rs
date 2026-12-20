@@ -41,19 +41,20 @@ impl Reassembler {
         }
         let payload = datagram[FRAGMENT_OVERHEAD..].to_vec();
 
-        let pending = match self.pending.take() {
+        let mut pending = match self.pending.take() {
             Some(p) if p.id == id => p,
             _ => Pending {
                 id,
                 parts: vec![None; total],
             },
         };
-        let mut pending = pending;
         if pending.parts.len() != total {
             return Err(Error::Protocol);
         }
         pending.parts[index].get_or_insert(payload);
         if pending.parts.iter().all(Option::is_some) {
+            // The outer `flatten` drops the empty slots, of which there are none now.
+            // The inner one joins the fragment bytes.
             return Ok(Some(
                 pending.parts.into_iter().flatten().flatten().collect(),
             ));

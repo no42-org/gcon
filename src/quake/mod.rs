@@ -14,7 +14,6 @@ use crate::reply::{self, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
 use std::time::Duration;
-use tokio::time::Instant;
 
 /// The command and password as the game's bytes, or why they cannot be sent.
 /// Checks the command, then the password, then the datagram length.
@@ -107,10 +106,9 @@ fn classify(d: &Dialect, text: String) -> Reply {
 /// Sends one status query on `socket` and waits up to `wait` for the reply datagram.
 /// Closes the socket on return.
 pub(crate) async fn status(socket: Socket, d: &Dialect, wait: Duration) -> Result<Status, Error> {
+    let by = reply::deadline_at(wait);
     socket.send(&packet::status(d)).await?;
-    let datagram = recv_by(&socket, Instant::now() + wait)
-        .await?
-        .ok_or(Error::Timeout)?;
+    let datagram = recv_by(&socket, by).await?.ok_or(Error::Timeout)?;
     status::parse(d, packet::payload(d.status_header, &datagram)?)
 }
 
@@ -121,6 +119,7 @@ mod tests {
     use crate::quake::dialect::{QUAKE2, QUAKE3, QUAKEWORLD};
     use crate::reply::QUIET;
     use tokio::task::JoinHandle;
+    use tokio::time::Instant;
     use tokio::time::sleep;
 
     const P: &[u8] = b"\xff\xff\xff\xffprint\n";

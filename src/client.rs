@@ -100,8 +100,8 @@ impl Client {
     /// `Error::Timeout` means no complete reply was seen. The command may still have run.
     /// A reply whose last datagram arrives within 100 ms of the timeout is a `Timeout` too.
     /// `Error::Auth` means the server rejected the password, has none set, or the
-    /// password is empty. A GoldSrc server also answers `Error::Auth` when it has
-    /// banned the address, or when the address lacks the privilege to use RCON.
+    /// password is empty. `command` also returns `Error::Auth` when the server
+    /// has banned the address, or when the address lacks the privilege to use RCON (GoldSrc).
     /// A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
     /// The latch never clears. Make a new `Client` after the password is fixed.

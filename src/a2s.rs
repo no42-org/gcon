@@ -7,23 +7,29 @@ use crate::error::Error;
 use crate::status::Player;
 use crate::text::decode_utf8;
 
+/// The 4 bytes a server sends to ask the client to repeat a request with them.
 pub(crate) type Challenge = [u8; 4];
 
 const HEADER: [u8; 4] = [0xff; 4];
 
+/// The A2S_INFO request. `None` is the first request.
+/// Pass the challenge the server sent when it asked for one.
 pub(crate) fn info_request(challenge: Option<Challenge>) -> Vec<u8> {
     let mut out = [&HEADER[..], b"TSource Engine Query\0"].concat();
     out.extend(challenge.into_iter().flatten());
     out
 }
 
-/// `None` asks the server for a challenge.
+/// The A2S_PLAYER request. `None` asks the server for a challenge.
+/// The header bytes stand in for the challenge because the protocol defines
+/// `FF FF FF FF` in that place as "send me a challenge".
 pub(crate) fn players_request(challenge: Option<Challenge>) -> Vec<u8> {
     let mut out = [&HEADER[..], b"U"].concat();
     out.extend(challenge.unwrap_or(HEADER));
     out
 }
 
+/// What the server says about itself in answer to an info request.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Info {
     pub name: String,
