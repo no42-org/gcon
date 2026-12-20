@@ -22,7 +22,8 @@ use tokio::net::{UdpSocket, lookup_host};
 
 #[derive(Clone)]
 pub(crate) enum Network {
-    Udp,
+    /// The operating system's UDP and TCP sockets.
+    Real,
     #[cfg(test)]
     Fake(fake::FakeNetwork),
 }
@@ -33,7 +34,7 @@ impl Network {
     /// A name that does not resolve is `Error::Timeout`.
     pub(crate) async fn open(&self, host: &str, port: u16) -> Result<Socket, Error> {
         match self {
-            Network::Udp => {
+            Network::Real => {
                 let addr = resolve(host, port).await?;
                 let local = if addr.is_ipv4() {
                     "0.0.0.0:0"
@@ -54,7 +55,7 @@ impl Network {
     #[cfg(feature = "source")]
     pub(crate) async fn connect(&self, host: &str, port: u16) -> Result<Stream, Error> {
         match self {
-            Network::Udp => {
+            Network::Real => {
                 let stream = TcpStream::connect(resolve(host, port).await?).await?;
                 // Commands are small and the session waits for each answer.
                 stream.set_nodelay(true)?;
@@ -229,7 +230,7 @@ mod tests {
     async fn udp_round_trip_on_loopback() {
         let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
-        let socket = Network::Udp.open("127.0.0.1", port).await.unwrap();
+        let socket = Network::Real.open("127.0.0.1", port).await.unwrap();
         socket.send(b"ping").await.unwrap();
         let mut buf = [0u8; 16];
         let (n, from) = server.recv_from(&mut buf).await.unwrap();
@@ -241,7 +242,7 @@ mod tests {
     #[tokio::test]
     async fn unresolvable_host_is_a_timeout() {
         assert!(matches!(
-            Network::Udp.open("no-such-host.invalid", 27960).await,
+            Network::Real.open("no-such-host.invalid", 27960).await,
             Err(Error::Timeout)
         ));
     }
@@ -366,7 +367,7 @@ mod stream_tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
-            let mut stream = Network::Udp.connect("127.0.0.1", port).await.unwrap();
+            let mut stream = Network::Real.connect("127.0.0.1", port).await.unwrap();
             let (mut server, _) = listener.accept().await.unwrap();
 
             stream.send(b"ping").await.unwrap();
@@ -389,7 +390,7 @@ mod stream_tests {
             let free = unused.local_addr().unwrap().port();
             drop(unused);
             assert!(matches!(
-                Network::Udp.connect("127.0.0.1", free).await,
+                Network::Real.connect("127.0.0.1", free).await,
                 Err(Error::Timeout)
             ));
         })

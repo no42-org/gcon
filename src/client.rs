@@ -81,7 +81,7 @@ impl Client {
                 password: password.to_string(),
             }),
             timeout: DEFAULT_TIMEOUT,
-            network: Network::Udp,
+            network: Network::Real,
             turn: Arc::default(),
             latched: Arc::default(),
             status_query: Arc::default(),
