@@ -8,17 +8,21 @@
 use crate::net::{Network, Socket};
 use crate::quake::dialect::{Dialect, Quoting};
 use crate::quake::{self, Reply};
-use crate::{Error, Game, text};
+use crate::{Error, Game, Status, text};
 use std::fmt;
 use std::future::Future;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one status attempt waits for the reply, from its send.
+const STATUS_WAIT: Duration = Duration::from_millis(500);
+/// Status attempts stop once the next one could not end this long after the first send.
+const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A handle to one game server. Cheap to clone. Keep one per server and clone it.
 ///
@@ -34,7 +38,12 @@ pub struct Client {
     /// Set once the server rejects the password. Then no command is sent again.
     /// Set while holding the turn and read again once a turn comes, so the lock orders it.
     latched: Arc<AtomicBool>,
+    /// The running status query, or `None` when none runs.
+    status_query: Arc<std::sync::Mutex<Option<PendingStatus>>>,
 }
+
+/// Where a status query's result appears. Holds `None` until the query ends.
+type PendingStatus = watch::Receiver<Option<Result<Status, Error>>>;
 
 /// What `Client::new` was given.
 struct Server {
@@ -63,6 +72,7 @@ impl Client {
             network: Network::Udp,
             turn: Arc::default(),
             latched: Arc::default(),
+            status_query: Arc::default(),
         }
     }
 
@@ -113,6 +123,71 @@ impl Client {
         // A call queued behind a rejected one finds the latch set once its turn comes.
         self.send_in_turn(host, port, || self.check_latch(), exchange)
             .await
+    }
+
+    /// Server name, map, player limit and players, from the game's public query.
+    ///
+    /// Needs no password, and works after a rejected password latched the client.
+    /// Calls made on this client and its clones while a query runs get that query's
+    /// result. They send nothing of their own.
+    /// Each query attempt takes a turn with the commands and keeps the game's pacing.
+    /// A silent server is asked again while the next attempt can end within 2 seconds
+    /// of the first send. Each attempt waits 500 ms for the reply.
+    /// So a call ends within 2 seconds of the first send, plus the time to open each
+    /// socket, which the client's timeout bounds. Commands that queue between two
+    /// attempts delay the later attempt further.
+    /// `Error::Timeout` means no attempt got a reply.
+    ///
+    /// The query finishes even if every caller is dropped.
+    pub async fn status(&self) -> Result<Status, Error> {
+        let mut result = {
+            let mut running = self.status_query.lock().unwrap();
+            match running.as_ref() {
+                // A closed channel without a result is a query task that panicked.
+                Some(result) if result.has_changed().is_ok() => result.clone(),
+                _ => {
+                    let (send, result) = watch::channel(None);
+                    *running = Some(result.clone());
+                    let client = self.clone();
+                    tokio::spawn(async move {
+                        let status = client.query_status().await;
+                        // Cleared before the result goes out, so a caller that sees
+                        // the result and calls again starts a new query.
+                        *client.status_query.lock().unwrap() = None;
+                        send.send_replace(Some(status));
+                    });
+                    result
+                }
+            }
+        };
+        match result.wait_for(Option::is_some).await {
+            Ok(status) => status.clone().expect("wait_for saw a result"),
+            Err(_) => Err(Error::Protocol),
+        }
+    }
+
+    /// Sends status attempts until one gets a reply or the next could not end in time.
+    /// Only `Timeout` is retried.
+    async fn query_status(&self) -> Result<Status, Error> {
+        let (host, port) = self.target()?;
+        let dialect = self.dialect();
+        let pacing = self.server.game.profile().pacing;
+        let mut first_send = None;
+        loop {
+            let mut sent_at = None;
+            let exchange = |socket| {
+                sent_at = Some(Instant::now());
+                quake::status(socket, dialect, STATUS_WAIT)
+            };
+            let result = self.send_in_turn(host, port, || Ok(()), exchange).await;
+            // An attempt whose socket did not open counts as sent when it failed.
+            let sent_at = sent_at.unwrap_or_else(Instant::now);
+            let first_send = *first_send.get_or_insert(sent_at);
+            let next_ends = sent_at + pacing + STATUS_WAIT;
+            if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
+                return result;
+            }
+        }
     }
 
     /// Quotes `value` so the game reads it as one console argument.
@@ -645,6 +720,161 @@ mod tests {
                 server.request().await.reply(b"\xff\xff\xff\xffprint\nok\n");
                 assert_eq!(call.await.unwrap(), Ok("ok\n".into()));
             });
+    }
+
+    const S: &[u8] = b"\xff\xff\xff\xffstatusResponse\n\\mapname\\q3dm17\n";
+    const GETSTATUS: &[u8] = b"\xff\xff\xff\xffgetstatus";
+
+    fn spawn_status(client: &Client) -> tokio::task::JoinHandle<Result<Status, Error>> {
+        let client = client.clone();
+        tokio::spawn(async move { client.status().await })
+    }
+
+    fn q3dm17(result: Result<Status, Error>) -> bool {
+        result.is_ok_and(|status| status.map.as_deref() == Some("q3dm17"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_round_trip() {
+        let (client, mut server) = client(Game::Quake3);
+        let call = spawn_status(&client);
+        let request = server.request().await;
+        request.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+        assert_eq!(request.bytes, GETSTATUS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_server_gets_two_queries() {
+        let (client, mut server) = client(Game::Quake3);
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        let b = server.request().await;
+        assert_eq!(
+            (a.bytes.as_slice(), b.bytes.as_slice()),
+            (GETSTATUS, GETSTATUS)
+        );
+        assert_eq!(b.at - a.at, ms(1000));
+        assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - a.at, ms(1500));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quake2_silent_server_gets_three_queries() {
+        let (client, mut server) = client(Game::Quake2);
+        let call = spawn_status(&client);
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            let request = server.request().await;
+            assert_eq!(request.bytes, b"\xff\xff\xff\xffstatus");
+            sent.push(request.at);
+        }
+        assert_eq!((sent[1] - sent[0], sent[2] - sent[0]), (ms(600), ms(1200)));
+        assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - sent[0], ms(1700));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn second_attempt_can_succeed() {
+        let (client, mut server) = client(Game::Quake3);
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        server.request().await.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+        assert_eq!(Instant::now() - a.at, ms(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn protocol_error_is_not_retried() {
+        let (client, mut server) = client(Game::Quake3);
+        let call = spawn_status(&client);
+        server.request().await.reply(&print("x"));
+        assert_eq!(call.await.unwrap(), Err(Error::Protocol));
+        sleep(ms(5000)).await;
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_calls_share_one_query() {
+        let (client, mut server) = client(Game::Quake3);
+        let calls: Vec<_> = (0..20).map(|_| spawn_status(&client)).collect();
+        server.request().await.reply(S);
+        let mut results = Vec::new();
+        for call in calls {
+            results.push(call.await.unwrap());
+        }
+        assert!(q3dm17(results[0].clone()));
+        assert!(results.iter().all(|result| *result == results[0]));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_later_call_sends_a_new_query() {
+        let (client, mut server) = client(Game::Quake3);
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        a.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+        let call = spawn_status(&client);
+        let b = server.request().await;
+        b.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+        assert_eq!(b.at - a.at, ms(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_and_commands_share_the_gap() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, command) = answered(&client, &mut server, "a", &print("")).await;
+        assert_eq!(result, Ok("".into()));
+        let call = spawn_status(&client);
+        let request = server.request().await;
+        request.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+        assert_eq!(request.bytes, GETSTATUS);
+        assert_eq!(request.at - command.at, ms(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_works_when_latched() {
+        let (client, mut server) = client(Game::Quake3);
+        let (result, _) = answered(&client, &mut server, "a", &print("Bad rconpassword.\n")).await;
+        assert_eq!(result, Err(Error::Auth));
+        let call = spawn_status(&client);
+        server.request().await.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_works_without_a_password() {
+        let (client, mut server) = client_with(Game::Quake3, "10.0.0.5", "");
+        let call = spawn_status(&client);
+        server.request().await.reply(S);
+        assert!(q3dm17(call.await.unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_with_a_malformed_address() {
+        let (client, mut server) = client_with(Game::Quake3, "a b", "secret");
+        assert_eq!(
+            client.status().await,
+            Err(Error::Invalid("malformed address"))
+        );
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_first_caller_does_not_fail_the_others() {
+        let (client, mut server) = client(Game::Quake3);
+        let first = spawn_status(&client);
+        let second = spawn_status(&client);
+        let request = server.request().await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        request.reply(S);
+        assert!(q3dm17(second.await.unwrap()));
     }
 
     #[test]

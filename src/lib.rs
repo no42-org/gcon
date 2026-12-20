@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Goes away once the client uses everything.
-#![allow(dead_code)]
-
 //! RCON client library for retro game servers.
 //!
 //! Each protocol family lives behind a Cargo feature.
