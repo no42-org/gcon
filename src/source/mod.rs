@@ -6,6 +6,8 @@
 // Nothing uses these modules until Task 6 builds the Source session. Task 6 removes this.
 #![allow(dead_code)]
 
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub(crate) mod packet;
 pub(crate) mod split;
 
@@ -296,6 +298,7 @@ mod tests {
     use super::*;
     use crate::a2s::fixtures::{CH, assert_lan_party, info, players};
     use crate::net::fake::{self, Connection, FakeServer, fake};
+    use fixtures::{packet, packet_at, serve_auth};
     use packet::encode;
     use tokio::task::JoinHandle;
     use tokio::time::{sleep, sleep_until};
@@ -374,31 +377,6 @@ mod tests {
     fn run(deadline_ms: u64) -> (Run, FakeServer) {
         let (network, server) = fake();
         (run_on(&network, None, deadline_ms), server)
-    }
-
-    /// The next packet the client sends, and when it sent it.
-    /// Every client write is one whole packet.
-    async fn packet_at(connection: &mut Connection) -> (Packet, Instant) {
-        let received = connection.received().await;
-        let mut decoder = Decoder::default();
-        decoder.push(&received.bytes);
-        let packet = decoder.next().unwrap().expect("a whole packet");
-        assert_eq!(decoder.next(), Ok(None), "one packet per write");
-        (packet, received.at)
-    }
-
-    async fn packet(connection: &mut Connection) -> Packet {
-        packet_at(connection).await.0
-    }
-
-    /// Reads the auth packet, checks it, and accepts the password the Source 1 way:
-    /// an empty response value, then the auth response. Returns the auth id.
-    async fn serve_auth(connection: &mut Connection) -> i32 {
-        let auth = packet(connection).await;
-        assert_eq!((auth.kind, auth.body.as_slice()), (AUTH, &b"secret"[..]));
-        connection.send(&encode(auth.id, RESPONSE, b""));
-        connection.send(&encode(auth.id, AUTH_RESPONSE, b""));
-        auth.id
     }
 
     /// Reads the command packet, checks it, and returns its id.
