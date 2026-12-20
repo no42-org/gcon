@@ -9,7 +9,7 @@ pub(crate) mod packet;
 pub(crate) mod split;
 
 use crate::Error;
-use crate::a2s::{self, Answer, Challenge};
+use crate::a2s::{self, UnansweredPlayers};
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
 use crate::reply::{self, Collected};
@@ -18,7 +18,6 @@ use crate::text::decode_utf8;
 use packet::Datagram;
 use split::Reassembler;
 use std::time::Duration;
-use tokio::time::Instant;
 
 /// What a banned address gets in answer to every packet.
 const BANNED: &[u8] = b"You have been banned from this server.\n";
@@ -137,84 +136,25 @@ fn rejection(first: &[u8]) -> Option<Reply> {
 /// `Error::Protocol` for an answer that cannot be decoded, or a second, different
 /// challenge for one request.
 pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Error> {
-    let by = reply::deadline_at(wait);
     let mut split = Reassembler::default();
-    let info = ask(
-        &socket,
-        by,
-        &mut split,
-        a2s::info_request,
-        |answer| match answer {
-            Answer::Info(info) => Some(info),
-            _ => None,
-        },
+    a2s::status(
+        socket,
+        wait,
+        |datagram| split.push(datagram),
+        UnansweredPlayers::Fails,
     )
-    .await?;
-    let players = ask(
-        &socket,
-        by,
-        &mut split,
-        a2s::players_request,
-        |answer| match answer {
-            Answer::Players(players) => Some(players),
-            _ => None,
-        },
-    )
-    .await?;
-    Ok(Status {
-        name: Some(info.name),
-        map: Some(info.map),
-        max_players: Some(info.max_players),
-        players,
-        ..Status::default()
-    })
-}
-
-/// Sends `request(None)` and waits until `by` for the answer that `pick` takes.
-/// Answers the first challenge by sending `request` with it, and skips that same
-/// challenge if it comes again. A different second challenge is `Error::Protocol`.
-/// Skips answers `pick` refuses: a late answer to the step before.
-async fn ask<T>(
-    socket: &Socket,
-    by: Instant,
-    split: &mut Reassembler,
-    request: fn(Option<Challenge>) -> Vec<u8>,
-    pick: impl Fn(Answer) -> Option<T>,
-) -> Result<T, Error> {
-    socket.send(&request(None)).await?;
-    let mut answered = None;
-    loop {
-        let datagram = reply::recv_by(socket, by).await?.ok_or(Error::Timeout)?;
-        let Some(whole) = split.push(datagram)? else {
-            continue;
-        };
-        match a2s::parse(&whole)? {
-            Answer::Challenge(challenge) => match answered {
-                None => {
-                    answered = Some(challenge);
-                    socket.send(&request(Some(challenge))).await?;
-                }
-                Some(earlier) if earlier == challenge => {}
-                Some(_) => return Err(Error::Protocol),
-            },
-            Answer::Print => return Err(Error::Auth),
-            answer => {
-                if let Some(picked) = pick(answer) {
-                    return Ok(picked);
-                }
-            }
-        }
-    }
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::a2s::fixtures::{CH, assert_lan_party, info, old, players};
     use crate::net::fake::{self, FakeServer, fake};
-    use fixtures::{BAN_NOTICE, C, CH, assert_lan_party, frag, info, old, players, print};
+    use fixtures::{BAN_NOTICE, C, frag, print};
     use packet::CHALLENGE_REQUEST;
     use tokio::task::JoinHandle;
-    use tokio::time::{sleep, sleep_until};
+    use tokio::time::{Instant, sleep, sleep_until};
 
     #[test]
     fn request_checks() {

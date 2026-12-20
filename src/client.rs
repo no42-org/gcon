@@ -1049,7 +1049,8 @@ mod tests {
 mod goldsrc_tests {
     use super::*;
     use crate::a2s;
-    use crate::goldsrc::fixtures::{BAN_NOTICE, C, CH, assert_lan_party, info, players, print};
+    use crate::a2s::fixtures::{CH, assert_lan_party, info, players};
+    use crate::goldsrc::fixtures::{BAN_NOTICE, C, print};
     use crate::goldsrc::packet::CHALLENGE_REQUEST;
     use crate::net::fake::{FakeServer, Request, fake};
     use tokio::time::sleep;
