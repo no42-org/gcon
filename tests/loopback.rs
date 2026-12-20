@@ -156,6 +156,8 @@ async fn unresolvable_host_is_a_timeout() {
     assert_eq!(result, Err(Error::Timeout));
 }
 
+// Guards one socket per exchange. A client that reused one socket would let the
+// second command read the first command's late datagram, and this test would fail.
 #[tokio::test]
 async fn late_datagram_does_not_reach_the_next_command() {
     let address = server(|n| match n {

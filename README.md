@@ -56,7 +56,8 @@ Without a port, **`Client::new`** uses the game's default port.
 States:
 
 - **verified**: `make integration` passes against a real server.
-- **source-checked**: the protocol values were read from the engine source. No server was run.
+- **source-checked**: the packet format and reply strings were read in engine source. No server was run.
+  The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
 - **untested**: the values are assumed.
 
 `docs/quake-dialects.md` lists every value and where it came from.
@@ -94,13 +95,14 @@ Run the format check, clippy and all tests:
 make check
 ```
 
-Run the tests against a real OpenArena server in Docker:
+Run the tests against a real OpenArena server in Docker.
+This needs Docker:
 
 ```sh
 make integration
 ```
 
-Expected output ends with:
+The test run prints:
 
 ```
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out

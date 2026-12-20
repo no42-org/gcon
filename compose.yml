@@ -7,7 +7,14 @@ services:
     ports:
       - "27960:27960/udp"
     healthcheck:
-      # Healthy once something is bound to UDP port 27960 (0x6D38).
-      test: ["CMD-SHELL", "grep -q ':6D38 ' /proc/net/udp"]
+      # Healthy once the server answers getstatus and has loaded oa_dm1.
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/udp/127.0.0.1/27960
+          printf '\xff\xff\xff\xffgetstatus' >&3
+          timeout 1 cat <&3 | grep -aq oa_dm1
       interval: 1s
       retries: 30

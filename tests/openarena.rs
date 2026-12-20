@@ -52,6 +52,8 @@ async fn wrong_password_is_auth() {
 #[ignore = "needs the OpenArena server from compose.yml"]
 async fn command_and_status_interleave() {
     let client = client("gcon-test");
+    // The ten status calls share one running query, so the server sees far
+    // fewer than ten status requests.
     let mut tasks = Vec::new();
     for i in 0..13 {
         let client = client.clone();
