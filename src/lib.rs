@@ -15,7 +15,13 @@
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
 
 mod error;
+mod game;
+#[cfg(feature = "quake")]
+mod quake;
+mod status;
 mod text;
 
 pub use error::Error;
+pub use game::Game;
+pub use status::{Player, Status};
 pub use text::strip_colors;
