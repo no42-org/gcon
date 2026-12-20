@@ -52,5 +52,6 @@ mod tests {
         assert_eq!(strip_colors("^^1x"), "^x");
         assert_eq!(strip_colors("end^"), "end^");
         assert_eq!(strip_colors("^xname"), "name");
+        assert_eq!(strip_colors("^\u{e9}t\u{e9}"), "^\u{e9}t\u{e9}");
     }
 }

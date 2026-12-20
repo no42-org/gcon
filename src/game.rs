@@ -79,28 +79,31 @@ mod tests {
 
     #[test]
     fn profiles() {
-        assert_eq!(Game::Quake3.profile().default_port, 27960);
-        assert_eq!(
-            Game::MedalOfHonorAlliedAssault.profile().default_port,
-            12203
-        );
-        assert!(std::ptr::eq(Game::CallOfDuty.profile().dialect, &QUAKE3));
-        assert!(std::ptr::eq(
-            Game::QuakeWorld.profile().dialect,
-            &QUAKEWORLD
-        ));
-        assert_eq!(Game::Quake2.profile().pacing, Duration::from_millis(600));
-        assert_eq!(
-            Game::MedalOfHonorAlliedAssault.profile().pacing,
-            Duration::from_millis(1000)
-        );
-        let jedi = Game::JediAcademy.profile().dialect;
-        assert!(std::ptr::eq(jedi, &JEDI));
-        assert_eq!(jedi.no_password, Some("No rconpassword set.\n"));
-    }
-
-    #[test]
-    fn quake3_games_respect_the_ioquake3_rate_limit() {
-        assert_eq!(Game::Quake3.profile().pacing, Duration::from_millis(1000));
+        let expected = [
+            (Game::Quake3, 27960, 1000, &QUAKE3),
+            (Game::OpenArena, 27960, 1000, &QUAKE3),
+            (Game::UrbanTerror, 27960, 1000, &QUAKE3),
+            (Game::Tremulous, 30720, 1000, &QUAKE3),
+            (Game::SmokinGuns, 27960, 1000, &QUAKE3),
+            (Game::ReturnToCastleWolfenstein, 27960, 1000, &QUAKE3),
+            (Game::EnemyTerritory, 27960, 1000, &QUAKE3),
+            (Game::JediOutcast, 28070, 1000, &JEDI),
+            (Game::JediAcademy, 29070, 1000, &JEDI),
+            (Game::EliteForce, 27960, 1000, &EARLY_QUAKE3),
+            (Game::SoldierOfFortune2, 20100, 1000, &EARLY_QUAKE3),
+            (Game::CallOfDuty, 28960, 1000, &QUAKE3),
+            (Game::CallOfDutyUnitedOffensive, 28960, 1000, &QUAKE3),
+            (Game::MedalOfHonorAlliedAssault, 12203, 1000, &MOHAA),
+            (Game::Quake2, 27910, 600, &QUAKE2),
+            (Game::QuakeWorld, 27500, 600, &QUAKEWORLD),
+            (Game::OtherIdTech3, 27960, 1000, &QUAKE3),
+        ];
+        for (game, port, gap, dialect) in expected {
+            let profile = game.profile();
+            assert_eq!(profile.default_port, port, "{game:?}");
+            assert_eq!(profile.pacing, Duration::from_millis(gap), "{game:?}");
+            assert!(std::ptr::eq(profile.dialect, dialect), "{game:?}");
+        }
+        assert_eq!(JEDI.no_password, Some("No rconpassword set.\n"));
     }
 }

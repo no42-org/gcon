@@ -5,7 +5,8 @@ services:
   openarena:
     build: integration
     ports:
-      - "27960:27960/udp"
+      # Loopback only: the rcon password is in this repository.
+      - "127.0.0.1:27960:27960/udp"
     healthcheck:
       # Healthy once the server answers getstatus and has loaded oa_dm1.
       test:

@@ -99,10 +99,12 @@ impl FakeServer {
     }
 
     /// Waits for the next datagram any client socket sends.
+    /// Panics after an hour of test time, so a test that waits for a datagram
+    /// nobody sends fails by name instead of hanging.
     pub(crate) async fn request(&mut self) -> Request {
-        self.requests
-            .recv()
+        tokio::time::timeout(Duration::from_secs(3600), self.requests.recv())
             .await
+            .expect("a client sends a datagram within an hour")
             .expect("a client network is alive")
     }
 

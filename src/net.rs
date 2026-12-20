@@ -95,6 +95,13 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "within an hour")]
+    async fn fake_server_gives_up_on_a_datagram_nobody_sends() {
+        let (_net, mut server) = fake();
+        server.request().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn fake_round_trip() {
         let (net, mut server) = fake();
         let socket = net.open("10.0.0.5", 27960).await.unwrap();
