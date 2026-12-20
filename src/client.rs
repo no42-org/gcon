@@ -33,7 +33,8 @@ pub struct Client {
     server: Arc<Server>,
     timeout: Duration,
     network: Network,
-    /// Calls take turns through this lock, in call order. It holds the time of the last send.
+    /// Calls take turns through this lock, in call order.
+    /// It holds the time of the last send or failed socket open.
     turn: Arc<Mutex<Option<Instant>>>,
     /// Set once the server rejects the password. Then no command is sent again.
     /// Set while holding the turn and read again once a turn comes, so the lock orders it.
@@ -76,9 +77,10 @@ impl Client {
         }
     }
 
-    /// Replaces the command deadline of 5 seconds for this handle and its later clones.
-    /// Call it before cloning: clones made earlier keep their deadline.
-    /// The deadline counts from the send.
+    /// Replaces the timeout of 5 seconds for this handle and its later clones.
+    /// For commands it is the reply deadline, counted from the send.
+    /// For commands and status it also bounds opening the socket, which resolves the host name.
+    /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
     }
@@ -140,26 +142,29 @@ impl Client {
     ///
     /// The query finishes even if every caller is dropped.
     pub async fn status(&self) -> Result<Status, Error> {
-        let mut result = {
+        let (start, mut result) = {
             let mut running = self.status_query.lock().unwrap();
             match running.as_ref() {
                 // A closed channel without a result is a query task that panicked.
-                Some(result) if result.has_changed().is_ok() => result.clone(),
+                Some(result) if result.has_changed().is_ok() => (None, result.clone()),
                 _ => {
                     let (send, result) = watch::channel(None);
                     *running = Some(result.clone());
-                    let client = self.clone();
-                    tokio::spawn(async move {
-                        let status = client.query_status().await;
-                        // Cleared before the result goes out, so a caller that sees
-                        // the result and calls again starts a new query.
-                        *client.status_query.lock().unwrap() = None;
-                        send.send_replace(Some(status));
-                    });
-                    result
+                    (Some(send), result)
                 }
             }
         };
+        // Spawned outside the lock, so a panic in `spawn` cannot poison it.
+        if let Some(send) = start {
+            let client = self.clone();
+            tokio::spawn(async move {
+                let status = client.query_status().await;
+                // Cleared before the result goes out, so a caller that sees
+                // the result and calls again starts a new query.
+                *client.status_query.lock().unwrap() = None;
+                send.send_replace(Some(status));
+            });
+        }
         match result.wait_for(Option::is_some).await {
             Ok(status) => status.clone().expect("wait_for saw a result"),
             Err(_) => Err(Error::Protocol),
@@ -180,7 +185,8 @@ impl Client {
                 quake::status(socket, dialect, STATUS_WAIT)
             };
             let result = self.send_in_turn(host, port, || Ok(()), exchange).await;
-            // An attempt whose socket did not open counts as sent when it failed.
+            // An attempt whose socket did not open counts as sent when it failed,
+            // as it does for pacing.
             let sent_at = sent_at.unwrap_or_else(Instant::now);
             let first_send = *first_send.get_or_insert(sent_at);
             let next_ends = sent_at + pacing + STATUS_WAIT;
@@ -235,6 +241,7 @@ impl Client {
     /// Then waits until the game's pacing has passed since the previous send.
     /// Then opens the socket, which resolves the host name. An open that takes longer
     /// than the client's timeout is `Error::Timeout`.
+    /// A failed open counts as a send for pacing, so the next call waits one gap after it.
     /// Dropping the returned future up to here, or any error so far, sends nothing.
     /// `exchange` then runs in a task of its own that keeps the turn until it ends,
     /// so it finishes even if the returned future is dropped.
@@ -254,11 +261,13 @@ impl Client {
         if let Some(last_send) = *turn {
             sleep_until(last_send + self.server.game.profile().pacing).await;
         }
-        let socket = timeout(self.timeout, self.network.open(host, port))
+        let opened = timeout(self.timeout, self.network.open(host, port))
             .await
-            .map_err(|_| Error::Timeout)??;
+            .unwrap_or(Err(Error::Timeout));
         // The exchange sends at once on an open socket, so this is the time of the send.
+        // A failed open is stamped too, so retries of an unresolvable host keep the gap.
         *turn = Some(Instant::now());
+        let socket = opened?;
         let exchange = exchange(socket);
         let task = tokio::spawn(async move {
             let result = exchange.await;
@@ -526,10 +535,10 @@ mod tests {
         assert_eq!(Instant::now() - before, ms(1000));
         assert!(server.try_request().is_none());
         server.set_open_delay(Duration::ZERO);
-        let before = Instant::now();
+        let failed = Instant::now();
         let (result, b) = answered(&client, &mut server, "b", &print("")).await;
         assert_eq!(result, Ok("".into()));
-        assert_eq!(b.at, before);
+        assert_eq!(b.at, failed + ms(1000));
     }
 
     #[tokio::test(start_paused = true)]
@@ -742,6 +751,20 @@ mod tests {
         request.reply(S);
         assert!(q3dm17(call.await.unwrap()));
         assert_eq!(request.bytes, GETSTATUS);
+        assert!(client.status_query.lock().unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_open_is_retried_one_gap_apart() {
+        let (client, mut server) = client(Game::Quake3);
+        let client = client.with_timeout(ms(100));
+        server.set_open_delay(ms(2000));
+        let before = Instant::now();
+        assert_eq!(client.status().await, Err(Error::Timeout));
+        // Opens time out at 100 ms and, one gap later, at 1200 ms.
+        // A third would end after the deadline, 2 s from the first failure.
+        assert_eq!(Instant::now() - before, ms(1200));
+        assert!(server.try_request().is_none());
     }
 
     #[tokio::test(start_paused = true)]
