@@ -5,8 +5,8 @@
 
 //! The public client: ordering, pacing, deadlines and the password latch.
 
-use crate::net::{Network, Socket};
-use crate::protocol::{Protocol, Reply};
+use crate::net::Network;
+use crate::protocol::{Kept, Link, Protocol, Reply};
 use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
@@ -31,13 +31,21 @@ pub struct Client {
     timeout: Duration,
     network: Network,
     /// Calls take turns through this lock, in call order.
-    /// It holds the time of the last send or failed socket open.
-    turn: Arc<Mutex<Option<Instant>>>,
+    turn: Arc<Mutex<Turn>>,
     /// Set once the server rejects the password. Then no command is sent again.
     /// Set while holding the turn and read again once a turn comes, so the lock orders it.
     latched: Arc<AtomicBool>,
     /// The running status query, or `None` when none runs.
     status_query: Arc<std::sync::Mutex<Option<PendingStatus>>>,
+}
+
+/// What a call learns from the calls before it.
+#[derive(Default)]
+struct Turn {
+    /// The time of the last send or failed open.
+    last_send: Option<Instant>,
+    /// The connection the last command left for the next one.
+    kept: Option<Kept>,
 }
 
 /// Where a status query's result appears. Holds `None` until the query ends.
@@ -130,21 +138,24 @@ impl Client {
         let request = protocol.request(&self.server.password, command)?;
         self.check_latch()?;
 
+        let pacing = self.server.game.profile().pacing;
         let deadline = self.timeout;
         let latched = self.latched.clone();
-        let exchange = move |socket| async move {
-            let reply = protocol.command(socket, request, deadline).await?;
-            match reply {
-                Reply::Text(text) => Ok(text),
-                Reply::BadPassword => {
+        let open = |kept: &mut Option<Kept>| protocol.open(&self.network, host, port, kept.take());
+        let exchange = move |mut link: Link| async move {
+            let result = match link.command(request, deadline).await {
+                Ok(Reply::Text(text)) => Ok(text),
+                Ok(Reply::BadPassword) => {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
-                Reply::Refused => Err(Error::Auth),
-            }
+                Ok(Reply::Refused) => Err(Error::Auth),
+                Err(err) => Err(err),
+            };
+            (result, link.into_kept())
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
-        self.send_in_turn(host, port, || self.check_latch(), exchange)
+        self.send_in_turn(pacing, || self.check_latch(), open, exchange)
             .await?
             .result
     }
@@ -204,12 +215,14 @@ impl Client {
     async fn query_status(&self) -> Result<Status, Error> {
         let (host, port) = self.target()?;
         let protocol = self.protocol();
-        let pacing = self.server.game.profile().pacing;
+        let pacing = self.server.game.profile().status_pacing;
         let wait = protocol.status_wait();
         let mut first_send = None;
         loop {
-            let exchange = |socket| protocol.status(socket, wait);
-            let Sent { at, result } = self.send_in_turn(host, port, || Ok(()), exchange).await?;
+            // A status query has its own socket and leaves the kept connection alone.
+            let open = |_: &mut Option<Kept>| self.network.open(host, port);
+            let exchange = |socket| async move { (protocol.status(socket, wait).await, None) };
+            let Sent { at, result } = self.send_in_turn(pacing, || Ok(()), open, exchange).await?;
             let first_send = *first_send.get_or_insert(at);
             let next_ends = at + pacing + wait;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
@@ -254,45 +267,49 @@ impl Client {
         }
     }
 
-    /// Runs `exchange` on a socket to `host:port` as this client's next send.
+    /// Runs `exchange` on what `open` makes, as this client's next send.
     ///
     /// Waits for the turn, which comes after all earlier calls on this client and its clones.
     /// Then calls `admit`, whose error ends the call with nothing sent.
-    /// Then waits until the game's pacing has passed since the previous send.
-    /// Then opens the socket, which resolves the host name. An open that takes longer
-    /// than the client's timeout is `Error::Timeout`.
+    /// Then waits until `gap` has passed since the previous send.
+    /// Then calls `open` with the connection the last command kept, if any.
+    /// `open` takes that connection or leaves it, and sends nothing the server acts on.
+    /// It may resolve the host name. An open that takes longer than the client's
+    /// timeout is `Error::Timeout`.
     /// A failed open counts as a send for pacing, so the next call waits one gap after it.
     /// Dropping the returned future up to here sends nothing.
     /// `exchange` then runs in a task of its own that keeps the turn until it ends,
     /// so it finishes even if the returned future is dropped.
+    /// It yields its result and maybe a connection to keep, which replaces any the turn holds.
     ///
     /// The outer error is the one from `admit`. Otherwise returns the time of the send,
     /// or of the failed open, with the result of the open and the exchange.
-    async fn send_in_turn<T, F>(
+    async fn send_in_turn<L, T, O, F>(
         &self,
-        host: &str,
-        port: u16,
+        gap: Duration,
         admit: impl FnOnce() -> Result<(), Error>,
-        exchange: impl FnOnce(Socket) -> F,
+        open: impl FnOnce(&mut Option<Kept>) -> O,
+        exchange: impl FnOnce(L) -> F,
     ) -> Result<Sent<T>, Error>
     where
         T: Send + 'static,
-        F: Future<Output = Result<T, Error>> + Send + 'static,
+        O: Future<Output = Result<L, Error>>,
+        F: Future<Output = (Result<T, Error>, Option<Kept>)> + Send + 'static,
     {
         let mut turn = self.turn.clone().lock_owned().await;
         admit()?;
-        if let Some(last_send) = *turn {
-            sleep_until(last_send + self.server.game.profile().pacing).await;
+        if let Some(last_send) = turn.last_send {
+            sleep_until(last_send + gap).await;
         }
-        let opened = timeout(self.timeout, self.network.open(host, port))
+        let opened = timeout(self.timeout, open(&mut turn.kept))
             .await
             .unwrap_or(Err(Error::Timeout));
-        // The exchange sends at once on an open socket, so this is the time of the send.
+        // The exchange sends at once on an open link, so this is the time of the send.
         // A failed open is stamped too, so retries of an unresolvable host keep the gap.
         let sent_at = Instant::now();
-        *turn = Some(sent_at);
-        let socket = match opened {
-            Ok(socket) => socket,
+        turn.last_send = Some(sent_at);
+        let link = match opened {
+            Ok(link) => link,
             Err(err) => {
                 return Ok(Sent {
                     at: sent_at,
@@ -300,9 +317,13 @@ impl Client {
                 });
             }
         };
-        let exchange = exchange(socket);
+        let exchange = exchange(link);
         let task = tokio::spawn(async move {
-            let result = exchange.await;
+            let (result, kept) = exchange.await;
+            // Stored before the turn passes on, so the next command can take it.
+            if kept.is_some() {
+                turn.kept = kept;
+            }
             drop(turn);
             result
         });

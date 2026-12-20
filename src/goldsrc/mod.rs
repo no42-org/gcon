@@ -55,7 +55,7 @@ pub(crate) fn quote(value: &str) -> Result<String, Error> {
 
 /// Runs one RCON command on `socket`: asks for a challenge, then sends the command
 /// and collects the reply until no datagram arrives for `reply::QUIET`.
-/// Closes the socket on return. `deadline` covers both steps, from the first send.
+/// `deadline` covers both steps, from the first send.
 /// `Reply::Refused` without sending the command if the server answers the
 /// challenge request with the ban notice.
 /// A rejection in the first whole datagram of the reply returns at once,
@@ -65,13 +65,13 @@ pub(crate) fn quote(value: &str) -> Result<String, Error> {
 /// `Error::Protocol` for a rejected challenge, any other unexpected datagram,
 /// or a reply above 1 MiB.
 pub(crate) async fn command(
-    socket: Socket,
+    socket: &Socket,
     request: Request,
     deadline: Duration,
 ) -> Result<Reply, Error> {
     let by = reply::deadline_at(deadline);
     socket.send(packet::CHALLENGE_REQUEST).await?;
-    let answer = reply::recv_by(&socket, by).await?.ok_or(Error::Timeout)?;
+    let answer = reply::recv_by(socket, by).await?.ok_or(Error::Timeout)?;
     let challenge = match packet::parse(&answer)? {
         Datagram::Challenge(challenge) => challenge,
         Datagram::Print(BANNED) => return Ok(Reply::Refused),
@@ -87,7 +87,7 @@ pub(crate) async fn command(
         .await?;
     let mut split = Reassembler::default();
     let mut first = true;
-    let collected = reply::collect(&socket, by, |datagram, so_far| {
+    let collected = reply::collect(socket, by, |datagram, so_far| {
         let Some(whole) = split.push(datagram)? else {
             return Ok(None);
         };
@@ -269,7 +269,7 @@ mod tests {
         let (net, server) = fake();
         let task = tokio::spawn(async move {
             let socket = net.open("h", 1).await?;
-            command(socket, request("secret", "status")?, ms(deadline_ms)).await
+            command(&socket, request("secret", "status")?, ms(deadline_ms)).await
         });
         (task, server)
     }

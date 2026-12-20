@@ -66,8 +66,10 @@ pub enum Game {
 /// What the client needs to know about a game.
 pub(crate) struct Profile {
     pub default_port: u16,
-    /// Minimum time between two requests to the same server.
+    /// Minimum gap before a command.
     pub pacing: Duration,
+    /// Minimum gap before a status query.
+    pub status_pacing: Duration,
     pub protocol: Protocol,
 }
 
@@ -125,6 +127,8 @@ impl Game {
         Profile {
             default_port,
             pacing,
+            // Status shares the command budget in every family so far.
+            status_pacing: pacing,
             protocol,
         }
     }
@@ -152,39 +156,49 @@ mod tests {
         #[cfg(feature = "quake")]
         expected.extend(
             [
-                (Game::Quake3, 27960, 1000, &QUAKE3),
-                (Game::OpenArena, 27960, 1000, &QUAKE3),
-                (Game::UrbanTerror, 27960, 1000, &QUAKE3),
-                (Game::Tremulous, 30720, 1000, &QUAKE3),
-                (Game::SmokinGuns, 27960, 1000, &QUAKE3),
-                (Game::ReturnToCastleWolfenstein, 27960, 1000, &QUAKE3),
-                (Game::EnemyTerritory, 27960, 1000, &QUAKE3),
-                (Game::JediOutcast, 28070, 1000, &JEDI),
-                (Game::JediAcademy, 29070, 1000, &JEDI),
-                (Game::EliteForce, 27960, 1000, &EARLY_QUAKE3),
-                (Game::SoldierOfFortune2, 20100, 1000, &EARLY_QUAKE3),
-                (Game::CallOfDuty, 28960, 1000, &QUAKE3),
-                (Game::CallOfDutyUnitedOffensive, 28960, 1000, &QUAKE3),
-                (Game::MedalOfHonorAlliedAssault, 12203, 1000, &MOHAA),
-                (Game::Quake2, 27910, 600, &QUAKE2),
-                (Game::QuakeWorld, 27500, 600, &QUAKEWORLD),
-                (Game::OtherIdTech3, 27960, 1000, &QUAKE3),
+                (Game::Quake3, 27960, 1000, 1000, &QUAKE3),
+                (Game::OpenArena, 27960, 1000, 1000, &QUAKE3),
+                (Game::UrbanTerror, 27960, 1000, 1000, &QUAKE3),
+                (Game::Tremulous, 30720, 1000, 1000, &QUAKE3),
+                (Game::SmokinGuns, 27960, 1000, 1000, &QUAKE3),
+                (Game::ReturnToCastleWolfenstein, 27960, 1000, 1000, &QUAKE3),
+                (Game::EnemyTerritory, 27960, 1000, 1000, &QUAKE3),
+                (Game::JediOutcast, 28070, 1000, 1000, &JEDI),
+                (Game::JediAcademy, 29070, 1000, 1000, &JEDI),
+                (Game::EliteForce, 27960, 1000, 1000, &EARLY_QUAKE3),
+                (Game::SoldierOfFortune2, 20100, 1000, 1000, &EARLY_QUAKE3),
+                (Game::CallOfDuty, 28960, 1000, 1000, &QUAKE3),
+                (Game::CallOfDutyUnitedOffensive, 28960, 1000, 1000, &QUAKE3),
+                (Game::MedalOfHonorAlliedAssault, 12203, 1000, 1000, &MOHAA),
+                (Game::Quake2, 27910, 600, 600, &QUAKE2),
+                (Game::QuakeWorld, 27500, 600, 600, &QUAKEWORLD),
+                (Game::OtherIdTech3, 27960, 1000, 1000, &QUAKE3),
             ]
-            .map(|(game, port, gap, dialect)| (game, port, gap, Protocol::Quake(dialect))),
+            .map(|(game, port, gap, status_gap, dialect)| {
+                (game, port, gap, status_gap, Protocol::Quake(dialect))
+            }),
         );
         #[cfg(feature = "goldsrc")]
         expected.extend([
-            (Game::HalfLife, 27015, 1500, Protocol::GoldSrc),
-            (Game::CounterStrike16, 27015, 1500, Protocol::GoldSrc),
-            (Game::ConditionZero, 27015, 1500, Protocol::GoldSrc),
-            (Game::DayOfDefeat, 27015, 1500, Protocol::GoldSrc),
-            (Game::TeamFortressClassic, 27015, 1500, Protocol::GoldSrc),
-            (Game::OtherGoldSrc, 27015, 1500, Protocol::GoldSrc),
+            (Game::HalfLife, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::CounterStrike16, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::ConditionZero, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::DayOfDefeat, 27015, 1500, 1500, Protocol::GoldSrc),
+            (
+                Game::TeamFortressClassic,
+                27015,
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
+            (Game::OtherGoldSrc, 27015, 1500, 1500, Protocol::GoldSrc),
         ]);
-        for (game, port, gap, protocol) in expected {
+        for (game, port, gap, status_gap, protocol) in expected {
             let profile = game.profile();
             assert_eq!(profile.default_port, port, "{game:?}");
             assert_eq!(profile.pacing, Duration::from_millis(gap), "{game:?}");
+            let status_pacing = profile.status_pacing;
+            assert_eq!(status_pacing, Duration::from_millis(status_gap), "{game:?}");
             assert!(same(profile.protocol, protocol), "{game:?}");
         }
         #[cfg(feature = "quake")]
