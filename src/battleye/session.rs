@@ -105,6 +105,19 @@ pub(crate) struct Link {
 }
 
 impl Link {
+    /// Waits until a session is up or the server has refused the password.
+    /// Sends nothing of its own: it waits for the task's next login attempts.
+    /// Never returns while no session can come up, so the caller bounds the wait.
+    /// Dropping the wait releases the task.
+    /// A session that is up now can still be lost before the next `command`.
+    pub(crate) async fn ready(&mut self) {
+        let (done, answer) = oneshot::channel();
+        // The task holds the receiver as long as this link exists.
+        let _ = self.jobs.send(Job::Ready(done));
+        // The task drops the job only once this wait is gone.
+        let _ = answer.await;
+    }
+
     /// Runs one command, waiting for the task's next login when no session is up.
     /// `deadline` counts from this call and covers that wait.
     /// `Reply::BadPassword` once the server has refused the password, then without sending.
@@ -120,11 +133,11 @@ impl Link {
         let by = deadline_at(deadline);
         let (done, answer) = oneshot::channel();
         // The task holds the receiver as long as this link exists.
-        let _ = self.jobs.send(Job {
-            command: request.command,
+        let _ = self.jobs.send(Job::Command(Command {
+            text: request.command,
             by,
             done,
-        });
+        }));
         let answer = async {
             match answer.await {
                 Ok(answer) => answer,
@@ -199,9 +212,16 @@ impl Lines {
     }
 }
 
+/// What a handle asks of the task.
+enum Job {
+    Command(Command),
+    /// Answer once a session is up or the password is refused.
+    Ready(oneshot::Sender<()>),
+}
+
 /// One command for the task.
-struct Job {
-    command: Vec<u8>,
+struct Command {
+    text: Vec<u8>,
     /// The caller's deadline. The command is not sent at or after it.
     by: Instant,
     done: oneshot::Sender<Result<Reply, Error>>,
@@ -281,49 +301,65 @@ impl Task {
     }
 
     /// Runs one job. Without a session it waits for the next attempts, as far as the
-    /// job's deadline allows, and never moves an attempt.
-    async fn serve(&mut self, mut job: Job) {
+    /// job allows, and never moves an attempt.
+    async fn serve(&mut self, job: Job) {
+        match job {
+            Job::Command(mut command) => {
+                if !self.settle(&mut command.done, command.by).await {
+                    return;
+                }
+                let answer = match &mut self.state {
+                    State::In(connection) => {
+                        // The caller is told `Error::Timeout` at its deadline. A command
+                        // sent from then on would run behind its back.
+                        if Instant::now() >= command.by {
+                            return;
+                        }
+                        let answer = connection.command(&command.text, command.by).await;
+                        // Without a complete answer the client cannot know whether the
+                        // server took the number, so it cannot use the next one.
+                        if answer.is_err() {
+                            self.state = State::lost();
+                        }
+                        answer
+                    }
+                    // Settled without a session means refused.
+                    _ => Ok(Reply::BadPassword),
+                };
+                let _ = command.done.send(answer);
+            }
+            Job::Ready(mut done) => {
+                if self.settle(&mut done, deadline_at(Duration::MAX)).await {
+                    let _ = done.send(());
+                }
+            }
+        }
+    }
+
+    /// Runs the due login attempts until a session is up or the password is refused,
+    /// and returns true then. Returns false, and the job is to be dropped, once the
+    /// caller behind `done` is gone or the next attempt starts at or after `by`.
+    async fn settle<T>(&mut self, done: &mut oneshot::Sender<T>, by: Instant) -> bool {
         loop {
-            // A caller that went away is not waiting for its command. Sending it would
-            // run it behind the caller's back. Checked again after every login attempt.
-            if job.done.is_closed() {
-                return;
+            // A caller that went away is not waiting. Sending its command would run it
+            // behind its back. Checked again after every login attempt.
+            if done.is_closed() {
+                return false;
             }
-            match &mut self.state {
-                State::Refused => {
-                    let _ = job.done.send(Ok(Reply::BadPassword));
-                    return;
-                }
-                State::In(connection) => {
-                    // The caller is told `Error::Timeout` at its deadline. A command sent
-                    // from then on would run behind its back.
-                    if Instant::now() >= job.by {
-                        return;
-                    }
-                    let answer = connection.command(&job.command, job.by).await;
-                    // Without a complete answer the client cannot know whether the server
-                    // took the number, so it cannot use the next one.
-                    if answer.is_err() {
-                        self.state = State::lost();
-                    }
-                    let _ = job.done.send(answer);
-                    return;
-                }
-                State::Out { login_at } => {
-                    // A caller whose deadline comes first cannot use the session.
-                    // Dropping the job frees the idle loop to notice that the last
-                    // handle is gone.
-                    if job.by <= *login_at {
-                        return;
-                    }
-                    // A caller that goes away during the wait ends it, so no login
-                    // packet goes out for a job nobody waits for.
-                    if timeout_at(*login_at, job.done.closed()).await.is_ok() {
-                        return;
-                    }
-                    self.log_in().await;
-                }
+            let State::Out { login_at } = self.state else {
+                return true;
+            };
+            // A caller whose deadline comes first cannot use the session. Dropping
+            // the job frees the idle loop to notice that the last handle is gone.
+            if by <= login_at {
+                return false;
             }
+            // A caller that goes away during the wait ends it, so no login packet goes
+            // out for a job nobody waits for.
+            if timeout_at(login_at, done.closed()).await.is_ok() {
+                return false;
+            }
+            self.log_in().await;
         }
     }
 
@@ -576,6 +612,53 @@ mod tests {
     }
 
     // Login and commands.
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_waits_for_the_scheduled_attempt() {
+        let (session, mut server) = session("test");
+        let mut link = session.link();
+        let first = server.request().await;
+        assert_eq!(first.bytes, LOGIN_TEST);
+        // The first attempt fails at 2 s. The next one is due at 5 s.
+        sleep(secs(3)).await;
+        let ready = async {
+            link.ready().await;
+            Instant::now()
+        };
+        let (ready_at, again) = tokio::join!(ready, accept_login(&mut server));
+        assert_eq!(again.at - first.at, secs(5), "no attempt of its own");
+        assert_eq!(ready_at, again.at);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_returns_once_the_password_is_refused() {
+        let start = Instant::now();
+        let (session, mut server) = session("test");
+        let mut link = session.link();
+        let ready = async {
+            link.ready().await;
+            Instant::now()
+        };
+        let (ready_at, _) = tokio::join!(ready, async {
+            let login = server.request().await;
+            sleep(secs(1)).await;
+            assert!(login.reply(&LOGIN_REFUSED));
+        });
+        assert_eq!(ready_at - start, secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_wait_leaves_nothing_behind() {
+        let (session, mut server) = session("test");
+        let mut link = session.link();
+        assert_eq!(server.request().await.bytes, LOGIN_TEST);
+        assert!(timeout(secs(1), link.ready()).await.is_err());
+        drop(link);
+        drop(session);
+        // A task still serving the wait would log in again at 5 s.
+        sleep(HOUR).await;
+        assert!(server.try_request().is_none());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn the_first_command_logs_in_and_runs() {

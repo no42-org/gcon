@@ -177,6 +177,13 @@ async fn invalid_input_sends_nothing() {
     }
 }
 
+/// Takes every datagram already sent and checks that each is a login packet.
+fn only_logins(server: &mut FakeServer) {
+    while let Some(request) = server.try_request() {
+        assert_eq!(request.bytes, LOGIN_TEST, "only login packets");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_server_is_a_timeout() {
     let (client, mut server) = client();
@@ -184,6 +191,80 @@ async fn a_silent_server_is_a_timeout() {
     assert_eq!(client.command("players").await, Err(Error::Timeout));
     assert_eq!(start.elapsed(), secs(5));
     assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    sleep(secs(10)).await;
+    only_logins(&mut server);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timeout_bounds_the_wait_for_the_login() {
+    let (client, mut server) = client();
+    let client = client.with_timeout(secs(1));
+    let start = Instant::now();
+    assert_eq!(client.command("a").await, Err(Error::Timeout));
+    assert_eq!(start.elapsed(), secs(1));
+    // The failed wait counts as a send, so the next call waits one gap before its own.
+    let next = Instant::now();
+    assert_eq!(client.command("b").await, Err(Error::Timeout));
+    assert_eq!(next.elapsed(), ms(100) + secs(1));
+    sleep(secs(10)).await;
+    only_logins(&mut server);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_dropped_during_the_login_is_never_sent() {
+    let (client, mut server) = client();
+    let call = run(&client, "a");
+    let login = server.request().await;
+    assert_eq!(login.bytes, LOGIN_TEST);
+    sleep(secs(1)).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    assert!(login.reply(&LOGIN_ACCEPTED));
+    sleep(secs(1)).await;
+    assert!(
+        server.try_request().is_none(),
+        "the dropped command is not sent"
+    );
+
+    let next = run(&client, "b");
+    assert_eq!(server.request().await.bytes, packet::command(0, b"b"));
+    assert!(login.reply(&reply(0, b"B")));
+    assert_eq!(next.await.unwrap(), Ok("B".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_after_a_slow_login_are_a_hundred_milliseconds_apart() {
+    let (client, mut server) = client();
+    let first = run(&client, "a");
+    let second = run(&client, "b");
+    let login = server.request().await;
+    sleep(ms(150)).await;
+    assert!(login.reply(&LOGIN_ACCEPTED));
+    let a = server.request().await;
+    assert_eq!(a.bytes, packet::command(0, b"a"));
+    assert_eq!(a.at - login.at, ms(150));
+    assert!(login.reply(&reply(0, b"A")));
+    let b = server.request().await;
+    assert_eq!(b.bytes, packet::command(1, b"b"));
+    assert_eq!(b.at - a.at, ms(100));
+    assert!(login.reply(&reply(1, b"B")));
+    assert_eq!(first.await.unwrap(), Ok("A".into()));
+    assert_eq!(second.await.unwrap(), Ok("B".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_deadline_counts_from_the_command_packet() {
+    let (client, mut server) = client();
+    let start = Instant::now();
+    let call = run(&client, "a");
+    let login = server.request().await;
+    sleep(ms(1500)).await;
+    assert!(login.reply(&LOGIN_ACCEPTED));
+    let sent = server.request().await;
+    assert_eq!(sent.bytes, packet::command(0, b"a"));
+    assert_eq!(sent.at - start, ms(1500));
+    assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+    assert_eq!(sent.at.elapsed(), secs(5));
 }
 
 #[tokio::test(start_paused = true)]

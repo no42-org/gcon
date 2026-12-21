@@ -234,8 +234,9 @@ impl Protocol {
     /// Readies one command and sends nothing the server acts on.
     /// Takes `kept` when the server has not closed it, otherwise opens anew.
     /// Resolves the host name. A name that does not resolve is `Error::Timeout`.
-    /// A game with a session in the background uses the one in `session`, which
-    /// starts it.
+    /// A game with a session in the background uses the one in `session`, starts it,
+    /// and waits until a session is up or the password is refused.
+    /// Without a session this never returns, so the caller bounds it.
     pub(crate) async fn open(
         self,
         target: &Target<'_>,
@@ -262,9 +263,14 @@ impl Protocol {
                     crate::source::open(target.network, target.host, target.port, kept).await?;
                 Ok(Link::Source(session))
             }
-            // The session task opens its own sockets.
+            // The session task opens its own sockets. The link is ready once a session
+            // is up or the password is refused, so the command goes out at once.
             #[cfg(feature = "battleye")]
-            (Protocol::BattlEye, _, session) => Ok(Link::BattlEye(session.battleye(target).link())),
+            (Protocol::BattlEye, _, session) => {
+                let mut link = session.battleye(target).link();
+                link.ready().await;
+                Ok(Link::BattlEye(link))
+            }
         }
     }
 

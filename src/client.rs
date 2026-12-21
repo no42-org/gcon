@@ -102,8 +102,7 @@ impl Client {
     /// For commands it is the reply deadline, counted from the send.
     /// For commands and status it also bounds opening the socket or the Source connection,
     /// which resolves the host name.
-    /// For a BattlEye command it counts from when the call's turn comes, and it also
-    /// covers the wait for a login.
+    /// For a BattlEye game it bounds the wait for a login in the same way, before the send.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
@@ -139,7 +138,10 @@ impl Client {
     /// For a BattlEye game the client keeps a session in the background.
     /// It logs in with the first command, status call or event, and logs in again
     /// whenever the session is lost.
-    /// A command waits for a login when no session is up.
+    /// When no session is up, a command waits for the session's next login before it
+    /// is sent. The client's timeout bounds that wait, as it bounds opening a Source
+    /// connection. A command whose wait times out is `Error::Timeout` and was not sent.
+    /// The command's own timeout then counts from its send.
     /// A command that gets no complete answer in time is `Error::Timeout`, ends the
     /// session and is not sent again.
     /// A command sent to a server that restarted within the last 36 seconds can be
@@ -214,19 +216,14 @@ impl Client {
             .result
     }
 
-    /// Server name, map, player limit and players, from the game's public query.
+    /// Server name, map, player limit and players.
     ///
-    /// For a BattlEye game it sends `players` as a command instead.
-    /// That needs the password and respects the latch.
-    /// It uses the client's timeout and gets one attempt.
-    /// It fills only the players' names and pings.
-    /// A trailing ` (Lobby)` is removed from a name.
-    /// Calls made while it runs share its result.
-    /// The rest of this text is about the public query of the other games.
-    ///
-    /// Needs no password, and works after a rejected password latched the client.
     /// Calls made on this client and its clones while a query runs get that query's
     /// result. They send nothing of their own.
+    /// The query finishes even if every caller is dropped.
+    ///
+    /// Most games answer a public query.
+    /// It needs no password, and works after a rejected password latched the client.
     /// Each query attempt takes a turn with the commands and waits the game's status gap
     /// after the previous send.
     /// A silent server is asked again while the next attempt can end within 2 seconds
@@ -246,7 +243,11 @@ impl Client {
     /// status without players, after the whole 2 seconds.
     /// The one made-up entry a CS:GO server sends in place of its players is left out.
     ///
-    /// The query finishes even if every caller is dropped.
+    /// A BattlEye game has no public query, so its status sends `players` as a command.
+    /// That needs the password and respects the latch.
+    /// It takes a turn and a timeout like any command, and gets one attempt.
+    /// It fills only the players' names and pings.
+    /// A trailing ` (Lobby)` is removed from a name.
     pub async fn status(&self) -> Result<Status, Error> {
         let (start, mut result) = {
             let mut running = self.status_query.lock().unwrap();
@@ -371,7 +372,7 @@ impl Client {
     /// Then waits until `gap` has passed since the previous send.
     /// Then calls `open` with the connection the last command kept, if any.
     /// `open` takes that connection or leaves it, and sends nothing the server acts on.
-    /// It may resolve the host name. An open that takes longer than the client's
+    /// It may resolve the host name or wait for a login. An open that takes longer than the client's
     /// timeout is `Error::Timeout`.
     /// A connection that `open` takes leaves the turn at once, before the open runs.
     /// So it is lost when the open fails, times out, or the caller drops the future
