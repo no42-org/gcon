@@ -118,7 +118,7 @@ Output that looks like the server's rejection line also sets the latch, because 
 For the Quake family that is a reply whose whole text is the line.
 For GoldSrc it is a reply whose first datagram starts with the line `Bad rcon_password.`.
 Source answers the password apart from any output, so output never latches there.
-Replies carry no proof of origin, so someone who can forge the server's address can set the latch or fake a status.
+Replies carry no proof of origin, so someone who can forge the server's address can set the latch, fake a status or fake a line in `Client::events`.
 
 The client spaces its sends to one server.
 The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.

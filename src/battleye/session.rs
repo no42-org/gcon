@@ -482,7 +482,8 @@ struct Connection {
     next_seq: u8,
     /// `KEEPALIVE` after the last command packet.
     keepalive_at: Instant,
-    /// One mark per message number delivered on this socket.
+    /// One mark per message number delivered on this socket. Delivering a number
+    /// clears the mark 128 ahead, so a repeat is known for the next 127 messages.
     delivered: [bool; 256],
     lines: Lines,
 }

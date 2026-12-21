@@ -172,6 +172,8 @@ Read messages:
   A repeat makes no event.
   A message that arrives late, after a newer one, is still delivered, out of order.
   The client keeps one mark per message number.
+  Delivering a message clears the mark of the number 128 ahead, because the counter wraps at 256.
+  So a repeat is known as one for the next 127 messages, and a later repeat is delivered again.
   The marks are cleared at every login.
 - A message becomes one event per line.
   The text is split at `\n`, a `\r` at the end of a line is removed, and empty lines are dropped.
