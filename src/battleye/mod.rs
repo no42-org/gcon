@@ -35,12 +35,8 @@ pub(crate) fn request(password: &str, command: &str) -> Result<Request, Error> {
     if !password_fits(password) {
         return Err(Error::Invalid("password cannot be sent to this game"));
     }
-    Ok(Request {
-        // The session sends the password at login.
-        #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
-        password: Vec::new(),
-        command: command.as_bytes().to_vec(),
-    })
+    // The session sends the password at login.
+    Ok(Request::command_only(command))
 }
 
 /// Whether the server can take `password`: 1 to 32 bytes without a control character.
@@ -72,6 +68,8 @@ mod tests {
     fn request_carries_the_command() {
         let request = request("secret", "say -1 hi").unwrap();
         assert_eq!(request.command, b"say -1 hi");
+        #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+        assert!(request.password.is_empty());
     }
 
     #[test]

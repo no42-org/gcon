@@ -581,11 +581,7 @@ mod tests {
         deadline: Duration,
     ) -> JoinHandle<Result<Reply, Error>> {
         let mut link = session.link();
-        let request = Request {
-            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
-            password: Vec::new(),
-            command: command.as_bytes().to_vec(),
-        };
+        let request = Request::command_only(command);
         tokio::spawn(async move { link.command(request, deadline).await })
     }
 

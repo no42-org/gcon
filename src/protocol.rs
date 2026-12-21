@@ -54,6 +54,18 @@ pub(crate) struct Request {
     pub command: Vec<u8>,
 }
 
+#[cfg(feature = "battleye")]
+impl Request {
+    /// A request that carries `command` and no password.
+    pub(crate) fn command_only(command: &str) -> Request {
+        Request {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+            password: Vec::new(),
+            command: command.as_bytes().to_vec(),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reply {
     Text(String),
