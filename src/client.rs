@@ -6,7 +6,9 @@
 //! The public client: ordering, pacing, deadlines and the password latch.
 
 use crate::net::Network;
-use crate::protocol::{Kept, Link, Protocol, Reply};
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+use crate::protocol::Query;
+use crate::protocol::{self, Kept, Link, Protocol, Pushed, Reply, StatusSource, Target};
 use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
@@ -18,10 +20,15 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Status attempts stop once the next one could not end this long after the first send.
+/// Status query attempts stop once the next one could not end this long after the first send.
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
 const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A handle to one game server. Cheap to clone. Keep one per server and clone it.
+///
+/// For a BattlEye game all clones share one session, kept by a task on the Tokio runtime
+/// of its first use. If that runtime shuts down while a clone or an event stream lives on,
+/// commands return `Error::Timeout` at once and `Events::next` never returns.
 ///
 /// All calls on a client and its clones run one at a time, in call order.
 /// Each waits a minimum gap after the previous send to the server:
@@ -38,6 +45,8 @@ pub struct Client {
     latched: Arc<AtomicBool>,
     /// The running status query, or `None` when none runs.
     status_query: Arc<std::sync::Mutex<Option<PendingStatus>>>,
+    /// What the game's family keeps for the life of the client and its event streams.
+    session: Arc<protocol::Session>,
 }
 
 /// What a call learns from the calls before it.
@@ -57,8 +66,8 @@ struct Server {
     game: Game,
     /// As given, for `Debug`.
     address: String,
-    /// `None` if `address` is malformed.
-    target: Option<(String, u16)>,
+    /// The host and port, or why `address` cannot be used.
+    target: Result<(String, u16), &'static str>,
     password: String,
 }
 
@@ -72,6 +81,10 @@ impl Client {
     /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
     /// A Source password may hold any character but a NUL, up to 1010 bytes.
     /// A Source command is 1 to 510 bytes without a control character.
+    /// A BattlEye password is 1 to 32 bytes without a control character.
+    /// A BattlEye command is 1 to 1,391 bytes without a control character.
+    /// Arma 3 and DayZ have no default port. Give the `RConPort` from `BEServer_x64.cfg`,
+    /// or every call is `Error::Invalid`.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -85,6 +98,7 @@ impl Client {
             turn: Arc::default(),
             latched: Arc::default(),
             status_query: Arc::default(),
+            session: Arc::default(),
         }
     }
 
@@ -92,6 +106,11 @@ impl Client {
     /// For commands it is the reply deadline, counted from the send.
     /// For commands and status it also bounds opening the socket or the Source connection,
     /// which resolves the host name.
+    /// For a BattlEye game it bounds the wait for a login in the same way, before the send.
+    /// A login attempt sends its packet twice, a second apart. Attempts start 5 seconds
+    /// apart, the same as the default timeout, so a call whose first login attempt gets
+    /// no answer to either packet cannot use the next one and returns `Error::Timeout`.
+    /// The next call finds the session up if the second attempt worked.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
@@ -124,6 +143,22 @@ impl Client {
     /// The connection is kept between commands. When it is lost, the next command
     /// opens a new one and sends the password again.
     ///
+    /// For a BattlEye game the client keeps a session in the background.
+    /// It logs in with the first command, status call or event, and logs in again
+    /// whenever the session is lost.
+    /// When no session is up, a command waits for the session's next login before it
+    /// is sent. The client's timeout bounds that wait, as it bounds opening a Source
+    /// connection. A command whose wait times out is `Error::Timeout` and was not sent.
+    /// When the local system refused a socket operation for the last login attempt,
+    /// the command is `Error::Io` at once and was not sent, as for the other families.
+    /// The command's own timeout then counts from its send.
+    /// A command that gets no complete answer in time is `Error::Timeout`, ends the
+    /// session and is not sent again.
+    /// A command sent to a server that restarted within the last 36 seconds can be
+    /// lost that way.
+    /// A refused login latches like a rejected password.
+    /// A server with RCon off is silent, so a command to it is `Error::Timeout`.
+    ///
     /// `Error::Auth` means the server rejected the password, has none set, or the
     /// password is empty. `command` also returns `Error::Auth` when the server
     /// has banned the address, or when the address lacks the privilege to use RCON (GoldSrc).
@@ -155,18 +190,25 @@ impl Client {
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
-    /// Dropping the future before the command is sent leaves the queue and sends nothing.
-    /// Once sent, the exchange runs to its end even if the future is dropped.
+    /// Dropping the future before its exchange starts leaves the queue and sends nothing.
+    /// Once the exchange has started, it runs to its end even if the future is dropped.
+    /// The exchange starts once the socket or connection is open, and for a BattlEye game
+    /// once the session is up for the call.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
-        let (host, port) = self.target()?;
+        self.command_after(self.server.game.profile().pacing, command)
+            .await
+    }
+
+    /// Runs `command` as `Client::command` does, `gap` after the previous send.
+    async fn command_after(&self, gap: Duration, command: &str) -> Result<String, Error> {
+        let target = self.target()?;
         let protocol = self.protocol();
-        let request = protocol.request(&self.server.password, command)?;
+        let request = protocol.request(&target, command)?;
         self.check_latch()?;
 
-        let pacing = self.server.game.profile().pacing;
         let deadline = self.timeout;
         let latched = self.latched.clone();
-        let open = |kept: &mut Option<Kept>| protocol.open(&self.network, host, port, kept.take());
+        let open = |kept: &mut Option<Kept>| protocol.open(&target, kept.take(), &self.session);
         let exchange = move |mut link: Link| async move {
             let result = match link.command(request, deadline).await {
                 Ok(Reply::Text(text)) => Ok(text),
@@ -174,22 +216,26 @@ impl Client {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
+                #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
                 Ok(Reply::Refused) => Err(Error::Auth),
                 Err(err) => Err(err),
             };
             (result, link.into_kept())
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
-        self.send_in_turn(pacing, || self.check_latch(), open, exchange)
+        self.send_in_turn(gap, || self.check_latch(), open, exchange)
             .await?
             .result
     }
 
-    /// Server name, map, player limit and players, from the game's public query.
+    /// Server name, map, player limit and players.
     ///
-    /// Needs no password, and works after a rejected password latched the client.
     /// Calls made on this client and its clones while a query runs get that query's
     /// result. They send nothing of their own.
+    /// The query finishes even if every caller is dropped.
+    ///
+    /// Most games answer a public query.
+    /// It needs no password, and works after a rejected password latched the client.
     /// Each query attempt takes a turn with the commands and waits the game's status gap
     /// after the previous send.
     /// A silent server is asked again while the next attempt can end within 2 seconds
@@ -209,7 +255,11 @@ impl Client {
     /// status without players, after the whole 2 seconds.
     /// The one made-up entry a CS:GO server sends in place of its players is left out.
     ///
-    /// The query finishes even if every caller is dropped.
+    /// A BattlEye game has no public query, so its status sends `players` as a command.
+    /// That needs the password and respects the latch.
+    /// It takes a turn and a timeout like any command, and gets one attempt.
+    /// It fills only the players' names and pings.
+    /// A trailing ` (Lobby)` is removed from a name.
     pub async fn status(&self) -> Result<Status, Error> {
         let (start, mut result) = {
             let mut running = self.status_query.lock().unwrap();
@@ -240,19 +290,32 @@ impl Client {
         }
     }
 
-    /// Sends status attempts until one gets a reply or the next could not end in time.
-    /// Attempts wait the status gap, which may differ from the command gap.
-    /// Only `Timeout` is retried.
+    /// The status, the way the game reports it. Waits the status gap, which may
+    /// differ from the command gap.
     async fn query_status(&self) -> Result<Status, Error> {
-        let (host, port) = self.target()?;
-        let protocol = self.protocol();
-        let pacing = self.server.game.profile().status_pacing;
-        let wait = protocol.status_wait();
+        let gap = self.server.game.profile().status_pacing;
+        match self.protocol().status_source() {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+            StatusSource::Query(query) => self.run_query(gap, query).await,
+            #[cfg(feature = "battleye")]
+            StatusSource::Command { command, parse } => self
+                .command_after(gap, command)
+                .await
+                .and_then(|text| parse(&text)),
+        }
+    }
+
+    /// Sends `query` attempts, each `pacing` after the previous send, until one gets
+    /// a reply or the next could not end in time. Only `Timeout` is retried.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+    async fn run_query(&self, pacing: Duration, query: Query) -> Result<Status, Error> {
+        let target = self.target()?;
+        let wait = query.wait();
         let mut first_send = None;
         loop {
             // A status query has its own socket and leaves the kept connection alone.
-            let open = |_: &mut Option<Kept>| self.network.open(host, port);
-            let exchange = |socket| async move { (protocol.status(socket, wait).await, None) };
+            let open = |_: &mut Option<Kept>| target.network.open(target.host, target.port);
+            let exchange = |socket| async move { (query.run(socket, wait).await, None) };
             let Sent { at, result } = self.send_in_turn(pacing, || Ok(()), open, exchange).await?;
             let first_send = *first_send.get_or_insert(at);
             let next_ends = at + pacing + wait;
@@ -268,26 +331,40 @@ impl Client {
     /// or change the command there is refused with `Error::Invalid`.
     /// That covers Quake 2 and QuakeWorld. Elite Force, Soldier of Fortune 2 and
     /// Medal of Honor get the same rule, because their quoting is unverified.
+    /// BattlEye commands have no known quoting either.
+    /// For a BattlEye game a value that is empty or holds whitespace, a control
+    /// character, `"` or `;` is refused. Address players by their number there.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
         self.protocol().quote(value)
     }
 
-    /// Lines the server pushes on its own. Quake-family, GoldSrc and Source servers
-    /// push nothing, so `next` never returns.
+    /// Lines the server pushes on its own. Starts nothing, and works without a Tokio runtime.
+    /// Quake-family, GoldSrc and Source servers push nothing, so `next` never returns.
+    /// BattlEye servers push console lines, see [`Events::next`].
+    /// For a BattlEye address the client cannot use, `next` returns `None` at once.
     pub fn events(&self) -> Events {
-        Events { _private: () }
+        let target = self.target().ok();
+        let pushed = self.protocol().events(target.as_ref(), &self.session);
+        Events { pushed }
     }
 
     fn protocol(&self) -> Protocol {
         self.server.game.profile().protocol
     }
 
-    /// The host and port to send to, or `Invalid` for a malformed address.
-    fn target(&self) -> Result<(&str, u16), Error> {
-        match &self.server.target {
-            Some((host, port)) => Ok((host, *port)),
-            None => Err(Error::Invalid("malformed address")),
-        }
+    /// The server to send to, or `Invalid` for an address that cannot be used.
+    fn target(&self) -> Result<Target<'_>, Error> {
+        let (host, port) = self
+            .server
+            .target
+            .as_ref()
+            .map_err(|&why| Error::Invalid(why))?;
+        Ok(Target {
+            network: &self.network,
+            host,
+            port: *port,
+            password: &self.server.password,
+        })
     }
 
     fn check_latch(&self) -> Result<(), Error> {
@@ -305,7 +382,7 @@ impl Client {
     /// Then waits until `gap` has passed since the previous send.
     /// Then calls `open` with the connection the last command kept, if any.
     /// `open` takes that connection or leaves it, and sends nothing the server acts on.
-    /// It may resolve the host name. An open that takes longer than the client's
+    /// It may resolve the host name or wait for a login. An open that takes longer than the client's
     /// timeout is `Error::Timeout`.
     /// A connection that `open` takes leaves the turn at once, before the open runs.
     /// So it is lost when the open fails, times out, or the caller drops the future
@@ -347,6 +424,7 @@ impl Client {
             Ok(link) => link,
             Err(err) => {
                 return Ok(Sent {
+                    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
                     at: sent_at,
                     result: Err(err),
                 });
@@ -364,6 +442,7 @@ impl Client {
         });
         // A panic in the exchange is a bug in reply handling, not the caller's.
         Ok(Sent {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
             at: sent_at,
             result: task.await.unwrap_or(Err(Error::Protocol)),
         })
@@ -372,7 +451,8 @@ impl Client {
 
 /// What `send_in_turn` returns once an exchange ran.
 struct Sent<T> {
-    /// The time of the send, or of the failed open.
+    /// The time of the send, or of the failed open. Only status queries need it.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     at: Instant,
     result: Result<T, Error>,
 }
@@ -387,10 +467,22 @@ impl fmt::Debug for Client {
 }
 
 /// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
+/// An address without a port gets `default_port`.
+/// The error text says why the address cannot be used: it is malformed, or it has
+/// no port and the game has no default port.
+fn parse_address(address: &str, default_port: Option<u16>) -> Result<(String, u16), &'static str> {
+    let (host, port) = split_address(address).ok_or("malformed address")?;
+    let port = port
+        .or(default_port)
+        .ok_or("this game has no default port")?;
+    Ok((host.to_string(), port))
+}
+
+/// The host and, if given, the port of `address`.
 /// `None` for an empty host, a host with whitespace, or a port outside 1 to 65535.
-fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
+fn split_address(address: &str) -> Option<(&str, Option<u16>)> {
     if address.parse::<Ipv6Addr>().is_ok() {
-        return Some((address.to_string(), default_port));
+        return Some((address, None));
     }
     let (host, port) = match address.strip_prefix('[') {
         Some(rest) => {
@@ -410,17 +502,17 @@ fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
         return None;
     }
     let port = match port {
-        None => default_port,
+        None => None,
         // `u16::from_str` accepts a leading `+`, so check the digits first.
         Some(port) if !port.bytes().all(|b| b.is_ascii_digit()) => return None,
-        Some(port) => port.parse().ok().filter(|&port| port != 0)?,
+        Some(port) => Some(port.parse().ok().filter(|&port| port != 0)?),
     };
-    Some((host.to_string(), port))
+    Some((host, port))
 }
 
 /// Lines a server pushes on its own, from [`Client::events`].
 pub struct Events {
-    _private: (),
+    pushed: Pushed,
 }
 
 impl Events {
@@ -428,8 +520,19 @@ impl Events {
     /// `None` once no line can ever arrive again.
     /// Quake-family, GoldSrc and Source servers push nothing, so for them this never
     /// returns at all.
+    ///
+    /// BattlEye servers push console lines.
+    /// The first `next` on any stream of a client starts its session.
+    /// The session lives on while a stream exists, even after the client is dropped.
+    /// Each message becomes one event per line. Empty lines are dropped.
+    /// The line about the client's own login is among them.
+    /// A stream holds 1,024 lines. A reader that falls behind gets `Event::Missed` once,
+    /// then the oldest lines still held.
+    /// `None` once the server has refused the password, or at once for a password
+    /// it cannot take or an address the client cannot use, such as one without a
+    /// port for a game that has no default port.
     pub async fn next(&mut self) -> Option<Event> {
-        std::future::pending().await
+        self.pushed.next().await
     }
 }
 
@@ -439,7 +542,12 @@ impl Events {
 pub enum Event {
     /// One line of console output.
     Line(String),
+    /// This many lines were dropped because the reader was too slow. The next event is the oldest line still held.
+    Missed(u64),
 }
+
+#[cfg(all(test, feature = "battleye"))]
+mod battleye_tests;
 
 #[cfg(all(test, feature = "quake"))]
 mod tests {
@@ -503,7 +611,7 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let p = |a| parse_address(a, 27960);
+        let p = |a| parse_address(a, Some(27960)).ok();
         assert_eq!(p("10.0.0.5"), Some(("10.0.0.5".into(), 27960)));
         assert_eq!(p("10.0.0.5:27961"), Some(("10.0.0.5".into(), 27961)));
         assert_eq!(p("quake-1.lan"), Some(("quake-1.lan".into(), 27960)));

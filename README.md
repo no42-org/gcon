@@ -4,8 +4,7 @@ RCON client library for retro game servers, written in Rust.
 It sends console commands and reads server status over UDP.
 Source RCON runs over TCP.
 
-The Quake, GoldSrc and Source families are supported in this version.
-BattlEye is planned.
+The Quake, GoldSrc, Source and BattlEye families are supported in this version.
 
 ## Run a command and read the status
 
@@ -58,6 +57,9 @@ Without a port, **`Client::new`** uses the game's default port.
 | Counter-Strike: Global Offensive | `Game::CounterStrikeGlobalOffensive` | spec-checked |
 | Counter-Strike 2 | `Game::CounterStrike2` | spec-checked |
 | Other Source games | `Game::OtherSource` | spec-checked |
+| Arma 2 | `Game::Arma2` | spec-checked |
+| Arma 3 | `Game::Arma3` | spec-checked |
+| DayZ | `Game::DayZ` | spec-checked |
 | Jedi Outcast | `Game::JediOutcast` | untested |
 | Urban Terror | `Game::UrbanTerror` | untested |
 | Tremulous | `Game::Tremulous` | untested |
@@ -77,11 +79,11 @@ States:
   For GoldSrc this covers RCON only.
   GoldSrc `status()` follows the Valve Developer Wiki and is unverified.
   It is unknown whether a server with `sv_lan 1` answers the status query.
-- **spec-checked**: coded from Valve's wiki, Valve's public SDK and published captures, not from engine source.
+- **spec-checked**: coded from Valve's wiki, Valve's public SDK, BattlEye's protocol text, raw probes and published captures, not from engine source.
   No server was run.
 - **untested**: the values are assumed.
 
-`docs/quake-dialects.md`, `docs/goldsrc.md` and `docs/source.md` list every value and where it came from.
+`docs/quake-dialects.md`, `docs/goldsrc.md`, `docs/source.md` and `docs/battleye.md` list every value and where it came from.
 The verified server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
 
 ## What to know
@@ -116,7 +118,7 @@ Output that looks like the server's rejection line also sets the latch, because 
 For the Quake family that is a reply whose whole text is the line.
 For GoldSrc it is a reply whose first datagram starts with the line `Bad rcon_password.`.
 Source answers the password apart from any output, so output never latches there.
-Replies carry no proof of origin, so someone who can forge the server's address can set the latch or fake a status.
+Replies carry no proof of origin, so someone who can forge the server's address can set the latch, fake a status or fake a line in `Client::events`.
 
 The client spaces its sends to one server.
 The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.
@@ -184,6 +186,45 @@ Compressed A2S replies of very old servers are not supported.
 Split status replies of old Counter-Strike: Source servers with protocol 7 are not supported.
 A server that hides its players, such as CS:GO with `host_players_show 0`, gives a status with an empty player list after 2 seconds.
 
+BattlEye (Arma 2, Arma 3, DayZ) keeps a session in the background.
+It starts at the first command, status call or event read, and logs in again after a loss.
+A keep-alive goes out 30 seconds after the last command packet.
+`status` has no public query there, so it sends `players` and needs the password.
+A command that gets no complete answer is not sent again, and the session is set up anew.
+The password is 1 to 32 bytes.
+Arma 3 and DayZ have no default port.
+Give the `RConPort` of the server, as in `192.168.1.20:2306`, or every call is `Error::Invalid`.
+A call waits up to the client's timeout for the login, and then the command's own timeout counts from its send.
+The server shows each login in its console and to every other RCon client.
+
+A BattlEye server pushes console lines, such as joins and chat.
+`Client::events` returns them as a stream:
+
+```rust,no_run
+# #[cfg(feature = "battleye")]
+use gcon::{Client, Event, Game};
+
+# #[cfg(feature = "battleye")]
+#[tokio::main]
+async fn main() {
+    let client = Client::new(Game::Arma3, "127.0.0.1:2306", "secret");
+    let mut events = client.events();
+    while let Some(event) = events.next().await {
+        match event {
+            Event::Line(line) => println!("{line}"),
+            Event::Missed(n) => println!("{n} lines were dropped"),
+            _ => {}
+        }
+    }
+}
+# #[cfg(not(feature = "battleye"))]
+# fn main() {}
+```
+
+The first `next` starts the session.
+`next` returns `None` once the server has refused the password.
+It returns `None` at once for an address the client cannot use, such as one without a port.
+
 ## Develop
 
 Run the format check, clippy and all tests:
@@ -229,3 +270,17 @@ GCON_SRCDS_ADDRESS=192.168.1.20:27015 GCON_SRCDS_PASSWORD=secret GCON_SRCDS_GAME
 All command steps run on one client, so a wrong password is sent only once.
 The tests never send a wrong password on purpose.
 `docs/source.md` shows how to start a small Half-Life 2: Deathmatch server for them.
+
+Run the tests against a BattlEye server that you start yourself.
+Set `GCON_BATTLEYE_ADDRESS` to its address and `GCON_BATTLEYE_PASSWORD` to its RCon password.
+Arma 3 and DayZ need the `RConPort` in the address.
+Set `GCON_BATTLEYE_GAME` to `Arma2`, `Arma3` or `DayZ`.
+Without it the test uses `Arma3`:
+
+```sh
+GCON_BATTLEYE_ADDRESS=192.168.1.20:2306 GCON_BATTLEYE_PASSWORD=secret GCON_BATTLEYE_GAME=DayZ make battleye
+```
+
+The test runs on one client and sends one `say -1 gcon test`, which every player sees.
+It never sends a wrong password, because a lockout on a real server is not ruled out.
+`docs/battleye.md` shows the server setup.

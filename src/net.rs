@@ -46,7 +46,7 @@ impl Network {
                 Ok(Socket::Udp(socket))
             }
             #[cfg(test)]
-            Network::Fake(network) => Ok(Socket::Fake(network.open(host, port).await)),
+            Network::Fake(network) => Ok(Socket::Fake(network.open(host, port).await?)),
         }
     }
 

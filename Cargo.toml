@@ -7,10 +7,11 @@ license = "MIT"
 description = "RCON client library for retro game servers"
 
 [features]
-default = ["quake", "goldsrc", "source"]
+default = ["quake", "goldsrc", "source", "battleye"]
 quake = []
 goldsrc = []
 source = ["tokio/io-util"]
+battleye = []
 
 [dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
@@ -47,3 +48,13 @@ required-features = ["goldsrc"]
 [[test]]
 name = "srcds"
 required-features = ["source"]
+
+# A scripted BattlEye server on real UDP sockets.
+[[test]]
+name = "battleye_loopback"
+required-features = ["battleye"]
+
+# A real BattlEye server (Arma 2, Arma 3 or DayZ).
+[[test]]
+name = "battleye"
+required-features = ["battleye"]
