@@ -74,32 +74,20 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Answer, Error> {
     answer.ok_or(Error::Protocol)
 }
 
-/// What a players query that gets no answer means.
-/// Each variant exists with the family that uses it.
-pub(crate) enum UnansweredPlayers {
-    /// The query fails with `Error::Timeout`. GoldSrc.
-    #[cfg(feature = "goldsrc")]
-    Fails,
-    /// The status has an empty player list. Source.
-    #[cfg(feature = "source")]
-    IsEmpty,
-}
-
 /// Runs one status query on `socket`: info, then players, each repeated once with a challenge.
 /// `reassemble` joins the family's split datagrams. Ends `wait` after the first send.
-/// `unanswered_players` says what a players query without an answer means.
 /// Closes the socket on return.
+/// Returns the status without players, and the players answer.
+/// The players answer is `None` if it is missing at the end of `wait`.
 /// `Error::Auth` if the server answers with text, such as the ban notice.
 /// `Error::Timeout` if the info answer is missing at the end of `wait`.
-/// A missing players answer ends the query at the end of `wait`, as `unanswered_players` says.
 /// `Error::Protocol` for an answer that cannot be decoded, or a second, different
 /// challenge for one request.
 pub(crate) async fn status(
     socket: Socket,
     wait: Duration,
     mut reassemble: impl FnMut(Vec<u8>) -> Result<Option<Vec<u8>>, Error>,
-    unanswered_players: UnansweredPlayers,
-) -> Result<Status, Error> {
+) -> Result<(Status, Option<Vec<Player>>), Error> {
     let by = reply::deadline_at(wait);
     let info = ask(
         &socket,
@@ -124,22 +112,13 @@ pub(crate) async fn status(
         },
     )
     .await?;
-    let players = match players {
-        Some(players) => players,
-        None => match unanswered_players {
-            #[cfg(feature = "goldsrc")]
-            UnansweredPlayers::Fails => return Err(Error::Timeout),
-            #[cfg(feature = "source")]
-            UnansweredPlayers::IsEmpty => Vec::new(),
-        },
-    };
-    Ok(Status {
+    let status = Status {
         name: Some(info.name),
         map: Some(info.map),
         max_players: Some(info.max_players),
-        players,
         ..Status::default()
-    })
+    };
+    Ok((status, players))
 }
 
 /// Sends `request(None)` and waits until `by` for the answer that `pick` takes.

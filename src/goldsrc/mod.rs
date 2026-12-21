@@ -9,7 +9,7 @@ pub(crate) mod packet;
 pub(crate) mod split;
 
 use crate::Error;
-use crate::a2s::{self, UnansweredPlayers};
+use crate::a2s;
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
 use crate::reply::{self, Collected};
@@ -137,13 +137,9 @@ fn rejection(first: &[u8]) -> Option<Reply> {
 /// challenge for one request.
 pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Error> {
     let mut split = Reassembler::default();
-    a2s::status(
-        socket,
-        wait,
-        |datagram| split.push(datagram),
-        UnansweredPlayers::Fails,
-    )
-    .await
+    let (mut status, players) = a2s::status(socket, wait, |datagram| split.push(datagram)).await?;
+    status.players = players.ok_or(Error::Timeout)?;
+    Ok(status)
 }
 
 #[cfg(test)]

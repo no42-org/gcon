@@ -9,7 +9,7 @@ pub(crate) mod packet;
 pub(crate) mod split;
 
 use crate::Error;
-use crate::a2s::{self, UnansweredPlayers};
+use crate::a2s;
 use crate::net::{Network, Socket, Stream};
 use crate::protocol::{Reply, Request};
 use crate::reply::{MAX_REPLY, QUIET, deadline_at};
@@ -77,13 +77,8 @@ const MAX_PLAYERS_ENTRY: &str = "Max Players";
 /// or a second, different challenge for one request.
 pub(crate) async fn status(socket: Socket, wait: Duration) -> Result<Status, Error> {
     let mut split = Reassembler::default();
-    let mut status = a2s::status(
-        socket,
-        wait,
-        |datagram| split.push(datagram),
-        UnansweredPlayers::IsEmpty,
-    )
-    .await?;
+    let (mut status, players) = a2s::status(socket, wait, |datagram| split.push(datagram)).await?;
+    status.players = players.unwrap_or_default();
     if let [only] = status.players.as_slice() {
         let slots = status.max_players.and_then(|max| i32::try_from(max).ok());
         if only.name == MAX_PLAYERS_ENTRY && only.score.is_some() && only.score == slots {
