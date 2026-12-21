@@ -26,12 +26,14 @@ pub(crate) fn fake() -> (Network, FakeServer) {
     let open_delay = Arc::new(std::sync::Mutex::new(Duration::ZERO));
     let failing_open = Arc::new(AtomicBool::new(false));
     let failing_send = Arc::new(AtomicBool::new(false));
+    let unresolved = Arc::new(AtomicBool::new(false));
     (
         Network::Fake(FakeNetwork {
             to_server,
             open_delay: open_delay.clone(),
             failing_open: failing_open.clone(),
             failing_send: failing_send.clone(),
+            unresolved: unresolved.clone(),
             #[cfg(feature = "source")]
             connections: connections_out,
             #[cfg(feature = "source")]
@@ -45,6 +47,8 @@ pub(crate) fn fake() -> (Network, FakeServer) {
             failing_open,
             #[cfg(feature = "battleye")]
             failing_send,
+            #[cfg(feature = "battleye")]
+            unresolved,
             #[cfg(feature = "source")]
             connections,
             #[cfg(feature = "source")]
@@ -62,6 +66,8 @@ pub(crate) struct FakeNetwork {
     failing_open: Arc<AtomicBool>,
     /// Whether the next `send` on any socket fails like one the operating system refuses.
     failing_send: Arc<AtomicBool>,
+    /// Whether every `open` fails like a name that does not resolve.
+    unresolved: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedSender<Connection>,
     #[cfg(feature = "source")]
@@ -72,6 +78,9 @@ impl FakeNetwork {
     pub(super) async fn open(&self, host: &str, port: u16) -> Result<FakeSocket, Error> {
         let delay = *self.open_delay.lock().unwrap();
         sleep(delay).await;
+        if self.unresolved.load(Ordering::SeqCst) {
+            return Err(Error::Timeout);
+        }
         if self.failing_open.swap(false, Ordering::SeqCst) {
             return Err(Error::Io(std::io::ErrorKind::PermissionDenied));
         }
@@ -114,8 +123,8 @@ pub(crate) struct FakeSocket {
     port: u16,
     to_server: mpsc::UnboundedSender<Request>,
     failing_send: Arc<AtomicBool>,
-    back: mpsc::UnboundedSender<Vec<u8>>,
-    inbox: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    back: mpsc::UnboundedSender<Result<Vec<u8>, Error>>,
+    inbox: Mutex<mpsc::UnboundedReceiver<Result<Vec<u8>, Error>>>,
 }
 
 impl FakeSocket {
@@ -136,7 +145,8 @@ impl FakeSocket {
     }
 
     /// Waits forever when no datagram comes. The caller applies timeouts.
-    pub(super) async fn recv(&self) -> Vec<u8> {
+    /// An error only after `Request::fail_recv`.
+    pub(super) async fn recv(&self) -> Result<Vec<u8>, Error> {
         // `back` lives in this socket, so the channel never closes while we wait.
         self.inbox
             .lock()
@@ -158,6 +168,9 @@ pub(crate) struct FakeServer {
     /// Only the BattlEye session tests make a send fail.
     #[cfg(feature = "battleye")]
     failing_send: Arc<AtomicBool>,
+    /// Only the BattlEye tests make a name unresolved.
+    #[cfg(feature = "battleye")]
+    unresolved: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedReceiver<Connection>,
     #[cfg(feature = "source")]
@@ -185,6 +198,13 @@ impl FakeServer {
         self.failing_send.store(true, Ordering::SeqCst);
     }
 
+    /// Makes every `open` on the client network fail with `Error::Timeout`, like a
+    /// name that does not resolve, while `unresolved` is true. Starts at false.
+    #[cfg(feature = "battleye")]
+    pub(crate) fn set_unresolved(&self, unresolved: bool) {
+        self.unresolved.store(unresolved, Ordering::SeqCst);
+    }
+
     /// Waits for the next datagram any client socket sends.
     /// Panics after an hour of test time, so a test that waits for a datagram
     /// nobody sends fails by name instead of hanging.
@@ -207,14 +227,23 @@ pub(crate) struct Request {
     pub at: Instant,
     pub host: String,
     pub port: u16,
-    back: mpsc::UnboundedSender<Vec<u8>>,
+    back: mpsc::UnboundedSender<Result<Vec<u8>, Error>>,
 }
 
 impl Request {
     /// Sends a datagram back to the socket this request came from.
     /// Returns false if that socket is closed, as a real late datagram would be dropped.
     pub(crate) fn reply(&self, datagram: &[u8]) -> bool {
-        self.back.send(datagram.to_vec()).is_ok()
+        self.back.send(Ok(datagram.to_vec())).is_ok()
+    }
+
+    /// Makes one `recv` on the socket this request came from fail with
+    /// `Error::Io(PermissionDenied)`, after the datagrams sent to it so far.
+    /// Returns false if that socket is closed.
+    #[cfg(feature = "battleye")]
+    pub(crate) fn fail_recv(&self) -> bool {
+        let denied = Error::Io(std::io::ErrorKind::PermissionDenied);
+        self.back.send(Err(denied)).is_ok()
     }
 }
 

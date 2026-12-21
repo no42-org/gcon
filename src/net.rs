@@ -114,7 +114,7 @@ impl Socket {
                 Ok(buf)
             }
             #[cfg(test)]
-            Socket::Fake(socket) => Ok(socket.recv().await),
+            Socket::Fake(socket) => socket.recv().await,
         }
     }
 }
