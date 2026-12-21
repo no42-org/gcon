@@ -33,13 +33,18 @@ pub(crate) fn request(password: &str, command: &str) -> Result<Request, Error> {
     if password.is_empty() {
         return Err(Error::Auth);
     }
-    if password.len() > MAX_PASSWORD || password.contains(char::is_control) {
+    if !password_fits(password) {
         return Err(Error::Invalid("password cannot be sent to this game"));
     }
     Ok(Request {
         password: password.as_bytes().to_vec(),
         command: command.as_bytes().to_vec(),
     })
+}
+
+/// Whether the server can take `password`: 1 to 32 bytes without a control character.
+pub(crate) fn password_fits(password: &str) -> bool {
+    !password.is_empty() && password.len() <= MAX_PASSWORD && !password.contains(char::is_control)
 }
 
 /// `value` unchanged, or `Error::Invalid`.
