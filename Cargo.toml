@@ -48,3 +48,13 @@ required-features = ["goldsrc"]
 [[test]]
 name = "srcds"
 required-features = ["source"]
+
+# A scripted BattlEye server on real UDP sockets.
+[[test]]
+name = "battleye_loopback"
+required-features = ["battleye"]
+
+# A real BattlEye server (Arma 2, Arma 3 or DayZ).
+[[test]]
+name = "battleye"
+required-features = ["battleye"]

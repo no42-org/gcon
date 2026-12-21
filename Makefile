@@ -1,7 +1,7 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
 # SPDX-License-Identifier: MIT
 
-.PHONY: build test check msrv integration hlds srcds
+.PHONY: build test check msrv integration hlds srcds battleye
 
 build:
 	cargo build --all-targets
@@ -42,3 +42,8 @@ hlds:
 # The tests use separate clients, which do not pace each other, so they run one at a time.
 srcds:
 	cargo test --test srcds -- --ignored --test-threads=1
+
+# Needs a running BattlEye server. GCON_BATTLEYE_ADDRESS, GCON_BATTLEYE_PASSWORD and GCON_BATTLEYE_GAME name it.
+# Arma 3 and DayZ need the RConPort in the address.
+battleye:
+	cargo test --test battleye -- --ignored --test-threads=1
