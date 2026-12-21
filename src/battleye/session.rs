@@ -315,7 +315,7 @@ impl Task {
     async fn serve(&mut self, job: Job) {
         match job {
             Job::Command(mut command) => {
-                if !self.settle(&mut command.done, command.by).await {
+                if !self.settle(&mut command.done).await {
                     return;
                 }
                 let answer = match &mut self.state {
@@ -339,7 +339,7 @@ impl Task {
                 let _ = command.done.send(answer);
             }
             Job::Ready(mut done) => {
-                if self.settle(&mut done, deadline_at(Duration::MAX)).await {
+                if self.settle(&mut done).await {
                     let _ = done.send(());
                 }
             }
@@ -348,8 +348,8 @@ impl Task {
 
     /// Runs the due login attempts until a session is up or the password is refused,
     /// and returns true then. Returns false, and the job is to be dropped, once the
-    /// caller behind `done` is gone or the next attempt starts at or after `by`.
-    async fn settle<T>(&mut self, done: &mut oneshot::Sender<T>, by: Instant) -> bool {
+    /// caller behind `done` is gone.
+    async fn settle<T>(&mut self, done: &mut oneshot::Sender<T>) -> bool {
         loop {
             // A caller that went away is not waiting. Sending its command would run it
             // behind its back. Checked again after every login attempt.
@@ -359,13 +359,9 @@ impl Task {
             let State::Out { login_at } = self.state else {
                 return true;
             };
-            // A caller whose deadline comes first cannot use the session. Dropping
-            // the job frees the idle loop to notice that the last handle is gone.
-            if by <= login_at {
-                return false;
-            }
             // A caller that goes away during the wait ends it, so no login packet goes
-            // out for a job nobody waits for.
+            // out for a job nobody waits for. A command's caller goes away at its
+            // deadline, which frees the idle loop to notice that the last handle is gone.
             if timeout_at(login_at, done.closed()).await.is_ok() {
                 return false;
             }
