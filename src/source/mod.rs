@@ -902,12 +902,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_wait_for_the_tail_ends_at_the_deadline() {
+        let start = Instant::now();
+        let (task, mut server) = run(5000);
+        let mut connection = server.connection().await;
+        serve_auth(&mut connection).await;
+        let c = command_id(&mut connection).await;
+        connection.send(&encode(c, RESPONSE, b"x"));
+        let m = marker_id(&mut connection).await;
+        // The mirror comes 50 ms before the deadline, so less than `QUIET` is left.
+        sleep_until(start + ms(4950)).await;
+        connection.send(&encode(m, RESPONSE, b""));
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, text("x"));
+        assert_eq!(Instant::now() - start, ms(5000));
+        assert!(session.into_kept().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn only_the_tail_keeps_the_session() {
         // The command id is the one below the marker id.
         for (name, kind, id_offset, body) in [
             ("tail under the command id", RESPONSE, -1, MARKER_TAIL),
             ("tail under an unknown id", RESPONSE, 7, MARKER_TAIL),
             ("output under the command id", RESPONSE, -1, &b"late"[..]),
+            ("other body under the marker id", RESPONSE, 0, b"late"),
             ("auth response", AUTH_RESPONSE, 0, MARKER_TAIL),
         ] {
             let (task, connection, m, _) = up_to_the_mirror().await;
@@ -946,6 +965,20 @@ mod tests {
         let (reply, session) = task.await.unwrap();
         assert_eq!(reply, Err(Error::Protocol));
         assert!(session.into_kept().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_of_exactly_1_mib_is_text() {
+        let (task, mut server) = run(5000);
+        let mut connection = server.connection().await;
+        serve_auth(&mut connection).await;
+        let c = command_id(&mut connection).await;
+        connection.send(&encode(c, RESPONSE, &vec![b'x'; (1 << 20) - 1]));
+        let m = marker_id(&mut connection).await;
+        connection.send(&encode(c, RESPONSE, b"x"));
+        connection.send(&encode(m, RESPONSE, MARKER_TAIL));
+        let (reply, _) = task.await.unwrap();
+        assert_eq!(reply, Ok(Reply::Text("x".repeat(1 << 20))));
     }
 
     #[tokio::test(start_paused = true)]

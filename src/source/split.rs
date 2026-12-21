@@ -167,6 +167,16 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_with_an_empty_payload_joins() {
+        let mut r = Reassembler::default();
+        assert_eq!(r.push(frag(1, 2, 0, b"")), Ok(None));
+        assert_eq!(
+            r.push(frag(1, 2, 1, b"ab")),
+            Ok(Some(b"\xff\xff\xff\xffab".to_vec()))
+        );
+    }
+
+    #[test]
     fn the_largest_split_joins() {
         let mut r = Reassembler::default();
         for i in 0..31 {
@@ -199,10 +209,16 @@ mod tests {
 
     #[test]
     fn bzh_without_the_bit_is_data() {
-        let mut r = Reassembler::default();
-        assert_eq!(r.push(frag(1, 2, 0, &BZIP2[..6])), Ok(None));
-        let mut want = b"\xff\xff\xff\xff".to_vec();
-        want.extend_from_slice(BZIP2);
-        assert_eq!(r.push(frag(1, 2, 1, &BZIP2[6..])), Ok(Some(want)));
+        for id in [1, 0] {
+            let mut r = Reassembler::default();
+            assert_eq!(r.push(frag(id, 2, 0, &BZIP2[..6])), Ok(None), "id {id}");
+            let mut want = b"\xff\xff\xff\xff".to_vec();
+            want.extend_from_slice(BZIP2);
+            assert_eq!(
+                r.push(frag(id, 2, 1, &BZIP2[6..])),
+                Ok(Some(want)),
+                "id {id}"
+            );
+        }
     }
 }
