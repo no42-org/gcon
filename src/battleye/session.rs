@@ -1176,6 +1176,17 @@ mod tests {
         assert!(server.try_request().is_none());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_on_a_session_that_is_up_is_dropped() {
+        let (session, mut server, socket) = up().await;
+        let mut events = session.events();
+        players(&session, &mut server, &socket, 0).await;
+        assert!(socket.reply(&LOGIN_REFUSED));
+        assert!(quiet(&mut events).await, "the stream has not ended");
+        players(&session, &mut server, &socket, 1).await;
+        assert!(quiet(&mut events).await, "the stream has not ended");
+    }
+
     // Keep-alive.
 
     #[tokio::test(start_paused = true)]
