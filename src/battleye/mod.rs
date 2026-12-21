@@ -10,6 +10,7 @@
 pub(crate) mod fixtures;
 pub(crate) mod packet;
 pub(crate) mod players;
+pub(crate) mod session;
 
 use crate::Error;
 use crate::protocol::Request;

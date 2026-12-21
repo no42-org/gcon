@@ -439,6 +439,8 @@ impl Events {
 pub enum Event {
     /// One line of console output.
     Line(String),
+    /// This many lines were dropped because the reader was too slow. The next event is the oldest line still held.
+    Missed(u64),
 }
 
 #[cfg(all(test, feature = "quake"))]

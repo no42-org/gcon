@@ -37,7 +37,7 @@ fn crc32(parts: &[&[u8]]) -> u32 {
 }
 
 /// A datagram that carries `payload`.
-fn encode(payload: &[&[u8]]) -> Vec<u8> {
+pub(super) fn encode(payload: &[&[u8]]) -> Vec<u8> {
     let mut summed = vec![&[MARK][..]];
     summed.extend_from_slice(payload);
     let mut out = MAGIC.to_vec();

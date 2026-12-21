@@ -36,7 +36,7 @@ pub(crate) fn fake() -> (Network, FakeServer) {
         }),
         FakeServer {
             requests,
-            #[cfg(any(feature = "quake", feature = "source"))]
+            #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
             open_delay,
             #[cfg(feature = "source")]
             connections,
@@ -130,8 +130,8 @@ impl FakeSocket {
 
 pub(crate) struct FakeServer {
     requests: mpsc::UnboundedReceiver<Request>,
-    /// Only the Quake and Source client tests make opens slow.
-    #[cfg(any(feature = "quake", feature = "source"))]
+    /// Only the Quake and Source client tests and the BattlEye session tests make opens slow.
+    #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
     open_delay: Arc<std::sync::Mutex<Duration>>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedReceiver<Connection>,
@@ -141,7 +141,7 @@ pub(crate) struct FakeServer {
 
 impl FakeServer {
     /// Makes every later `open` and `connect` on the client network take `delay`. Starts at zero.
-    #[cfg(any(feature = "quake", feature = "source"))]
+    #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
     pub(crate) fn set_open_delay(&self, delay: Duration) {
         *self.open_delay.lock().unwrap() = delay;
     }
