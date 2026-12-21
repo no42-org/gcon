@@ -15,6 +15,8 @@ compile_error!("gcon needs at least one protocol family feature, for example `qu
 
 #[cfg(any(feature = "goldsrc", feature = "source"))]
 mod a2s;
+#[cfg(feature = "battleye")]
+mod battleye;
 mod client;
 mod error;
 mod game;

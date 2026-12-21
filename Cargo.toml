@@ -7,10 +7,11 @@ license = "MIT"
 description = "RCON client library for retro game servers"
 
 [features]
-default = ["quake", "goldsrc", "source"]
+default = ["quake", "goldsrc", "source", "battleye"]
 quake = []
 goldsrc = []
 source = ["tokio/io-util"]
+battleye = []
 
 [dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
