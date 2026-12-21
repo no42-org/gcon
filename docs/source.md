@@ -107,7 +107,7 @@ They describe the client as built.
 | A server that answers the info query but not the players query gives a status with an empty player list, after the whole 2 seconds | CS:GO with `host_players_show 0` and SourceTV do not answer the players query |
 | Compressed split replies are not supported. A joined payload with the compressed bit set and `BZh` at offset 8 is `Error::Protocol`. | the bit alone is not trusted, because TF2 sets it on plain fragments |
 | A joined payload without the leading `FF FF FF FF` gets it added | both forms then parse |
-| The CS:GO `Max Players` entry is removed when it is the only entry and its score equals the player limit | it is no player |
+| The CS:GO `Max Players` entry is removed when it is the only entry and its score equals the player limit | it is no player. The rule runs for every Source game. One real player alone on the server, named `Max Players` with a score equal to the player limit, is dropped too. |
 | The CS2 stale-output case is documented, not handled | the client cannot tell it from a real answer |
 
 ## State of the games
