@@ -481,8 +481,9 @@ struct Connection {
     next_seq: u8,
     /// `KEEPALIVE` after the last command packet.
     keepalive_at: Instant,
-    /// One mark per message number delivered on this socket. Delivering a number
-    /// clears the mark 128 ahead, so a repeat is known for the next 127 messages.
+    /// One mark per message number delivered since the last accepted login answer.
+    /// Delivering a number clears the mark 128 ahead, so a repeat is known for the
+    /// next 127 messages.
     delivered: [bool; 256],
     lines: Lines,
 }
@@ -559,7 +560,8 @@ impl Connection {
     }
 
     /// Takes one datagram. Acknowledges and publishes a server message.
-    /// Drops what does not decode. Returns any other packet.
+    /// Drops what does not decode. Returns any other packet. An accepted login
+    /// answer clears the message marks.
     async fn sort(&mut self, datagram: &[u8]) -> Result<Option<Packet>, Error> {
         match packet::decode(datagram) {
             Ok(Packet::Message { seq, text }) => {
@@ -576,7 +578,15 @@ impl Connection {
                 }
                 Ok(None)
             }
-            Ok(packet) => Ok(Some(packet)),
+            Ok(packet) => {
+                // The server starts a session anew with every login packet it takes,
+                // also a second one of the same attempt, and then counts its
+                // messages from 0 again. The old marks would hide the new messages.
+                if packet == Packet::Login(true) {
+                    self.delivered = [false; 256];
+                }
+                Ok(Some(packet))
+            }
             // UDP delivers noise and damaged datagrams.
             Err(_) => Ok(None),
         }

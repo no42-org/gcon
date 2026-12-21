@@ -930,6 +930,22 @@ async fn a_repeated_message_is_acknowledged_and_delivered_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_second_login_answer_restarts_the_message_numbers() {
+    let (session, _server, socket) = up().await;
+    let mut events = session.events();
+    socket.reply(&message(0, "logged in"));
+    socket.reply(&message(1, "one"));
+    assert_eq!(next(&mut events).await, line("logged in"));
+    assert_eq!(next(&mut events).await, line("one"));
+    // The server took a second login packet. It counts its messages from 0 again.
+    socket.reply(&LOGIN_ACCEPTED);
+    socket.reply(&message(0, "logged in"));
+    socket.reply(&message(1, "two"));
+    assert_eq!(next(&mut events).await, line("logged in"));
+    assert_eq!(next(&mut events).await, line("two"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_message_with_the_same_text_is_delivered() {
     let (session, _server, socket) = up().await;
     let mut events = session.events();
