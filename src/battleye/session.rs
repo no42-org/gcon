@@ -19,6 +19,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
@@ -93,9 +94,18 @@ impl Session {
         }
     }
 
+    /// Starts the task on first use, on the current Tokio runtime.
+    /// Panics outside a runtime while the task is not started, and leaves it for a later start.
     fn start(&self) {
-        if let Some(task) = self.task.lock().unwrap().take() {
-            tokio::spawn(task.run());
+        if self.task.lock().unwrap().is_none() {
+            return;
+        }
+        // Found before the task is taken and outside the lock. So a panic here, outside
+        // a runtime, neither loses the task nor poisons the lock.
+        let runtime = Handle::current();
+        let task = self.task.lock().unwrap().take();
+        if let Some(task) = task {
+            runtime.spawn(task.run());
         }
     }
 }
@@ -1590,5 +1600,22 @@ mod tests {
             server.try_request().is_none(),
             "no login after the last handle"
         );
+    }
+
+    #[test]
+    fn a_start_outside_a_runtime_does_not_break_later_starts() {
+        let (session, mut server) = session("test");
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.link()));
+        assert!(first.is_err(), "spawn needs a runtime");
+        // A poisoned lock would make the next start panic. A lost task would send no login.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            drop(session.link());
+            assert_eq!(server.request().await.bytes, LOGIN_TEST);
+        });
     }
 }
