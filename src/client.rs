@@ -141,6 +141,8 @@ impl Client {
     /// When no session is up, a command waits for the session's next login before it
     /// is sent. The client's timeout bounds that wait, as it bounds opening a Source
     /// connection. A command whose wait times out is `Error::Timeout` and was not sent.
+    /// When the local system refused a socket operation for the last login attempt,
+    /// the command is `Error::Io` at once and was not sent, as for the other families.
     /// The command's own timeout then counts from its send.
     /// A command that gets no complete answer in time is `Error::Timeout`, ends the
     /// session and is not sent again.

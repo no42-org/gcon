@@ -248,7 +248,9 @@ impl Protocol {
     /// Resolves the host name. A name that does not resolve is `Error::Timeout`.
     /// A game with a session in the background uses the one in `session`, starts it,
     /// and waits until a session is up or the password is refused.
-    /// Without a session this never returns, so the caller bounds it.
+    /// It fails at once with `Error::Io` while the session's last login attempt failed
+    /// because the local system refused a socket operation.
+    /// While the server stays silent or unreachable this never returns, so the caller bounds it.
     pub(crate) async fn open(
         self,
         target: &Target<'_>,
@@ -280,7 +282,7 @@ impl Protocol {
             #[cfg(feature = "battleye")]
             (Protocol::BattlEye, _, session) => {
                 let mut link = session.battleye(target).link();
-                link.ready().await;
+                link.ready().await?;
                 Ok(Link::BattlEye(link))
             }
         }

@@ -15,6 +15,7 @@ use crate::reply::{deadline_at, recv_by};
 use crate::text::decode_utf8;
 use crate::{Error, Event};
 use std::future::{Future, pending, poll_fn};
+use std::io::ErrorKind;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -66,6 +67,7 @@ impl Session {
             state: if usable {
                 State::Out {
                     login_at: Instant::now(),
+                    io_error: None,
                 }
             } else {
                 State::Refused
@@ -116,22 +118,27 @@ pub(crate) struct Link {
 
 impl Link {
     /// Waits until a session is up or the server has refused the password.
+    /// `Error::Io` at once while the last login attempt failed because the local system
+    /// refused a socket operation. Then it neither waits for nor starts an attempt.
     /// Sends nothing of its own: it waits for the task's next login attempts.
-    /// Never returns while no session can come up, so the caller bounds the wait.
+    /// Never returns while the server stays silent or unreachable, so the caller bounds the wait.
     /// Dropping the wait releases the task.
     /// A session that is up now can still be lost before the next `command`.
-    pub(crate) async fn ready(&mut self) {
+    pub(crate) async fn ready(&mut self) -> Result<(), Error> {
         let (done, answer) = oneshot::channel();
         // The task holds the receiver as long as this link exists.
         let _ = self.jobs.send(Job::Ready(done));
-        // The task drops the job only once this wait is gone.
-        let _ = answer.await;
+        // The task drops the job only once this wait is gone, or when the task itself
+        // is gone. Then the command finds no task and times out.
+        answer.await.unwrap_or(Ok(()))
     }
 
     /// Runs one command, waiting for the task's next login when no session is up.
     /// `deadline` counts from this call and covers that wait.
     /// `Reply::BadPassword` once the server has refused the password, then without sending.
     /// `Error::Timeout` when the login or the command gets no complete answer in time.
+    /// `Error::Io`, without sending, when the login attempt it waits for fails because
+    /// the local system refused a socket operation.
     /// The command is sent at most once. It is never sent once this call has been dropped,
     /// and a dropped call does not keep the task waiting. A command already sent runs to
     /// its answer or its deadline.
@@ -225,8 +232,9 @@ impl Lines {
 /// What a handle asks of the task.
 enum Job {
     Command(Command),
-    /// Answer once a session is up or the password is refused.
-    Ready(oneshot::Sender<()>),
+    /// Answer once a session is up or the password is refused, or with the local
+    /// error of the last login attempt.
+    Ready(oneshot::Sender<Result<(), Error>>),
 }
 
 /// One command for the task.
@@ -239,7 +247,12 @@ struct Command {
 
 enum State {
     /// No session is up. The next login attempt starts at `login_at`.
-    Out { login_at: Instant },
+    Out {
+        login_at: Instant,
+        /// Set when the last attempt failed because the local system refused a socket
+        /// operation. Jobs then fail at once with `Error::Io`.
+        io_error: Option<ErrorKind>,
+    },
     /// A session is up. Boxed, because a connection holds 256 message marks.
     In(Box<Connection>),
     /// The server refused the password. Nothing is sent again.
@@ -251,6 +264,7 @@ impl State {
     fn lost() -> State {
         State::Out {
             login_at: Instant::now(),
+            io_error: None,
         }
     }
 }
@@ -279,7 +293,7 @@ impl Task {
     async fn run(mut self) {
         loop {
             let (socket, until) = match &self.state {
-                State::Out { login_at } => (None, Some(*login_at)),
+                State::Out { login_at, .. } => (None, Some(*login_at)),
                 State::In(connection) => (Some(&connection.socket), Some(connection.keepalive_at)),
                 State::Refused => (None, None),
             };
@@ -315,11 +329,12 @@ impl Task {
     async fn serve(&mut self, job: Job) {
         match job {
             Job::Command(mut command) => {
-                if !self.settle(&mut command.done).await {
+                let Some(settled) = self.settle(&mut command.done).await else {
                     return;
-                }
-                let answer = match &mut self.state {
-                    State::In(connection) => {
+                };
+                let answer = match (settled, &mut self.state) {
+                    (Err(err), _) => Err(err),
+                    (Ok(()), State::In(connection)) => {
                         // The caller is told `Error::Timeout` at its deadline. A command
                         // sent from then on would run behind its back.
                         if Instant::now() >= command.by {
@@ -333,37 +348,44 @@ impl Task {
                         }
                         answer
                     }
-                    // Settled without a session means refused.
-                    _ => Ok(Reply::BadPassword),
+                    // Settled without a session or an error means refused.
+                    (Ok(()), _) => Ok(Reply::BadPassword),
                 };
                 let _ = command.done.send(answer);
             }
             Job::Ready(mut done) => {
-                if self.settle(&mut done).await {
-                    let _ = done.send(());
+                if let Some(settled) = self.settle(&mut done).await {
+                    let _ = done.send(settled);
                 }
             }
         }
     }
 
     /// Runs the due login attempts until a session is up or the password is refused,
-    /// and returns true then. Returns false, and the job is to be dropped, once the
-    /// caller behind `done` is gone.
-    async fn settle<T>(&mut self, done: &mut oneshot::Sender<T>) -> bool {
+    /// and returns `Ok` then. Returns `Error::Io` at once while the last attempt failed
+    /// locally. Returns `None`, and the job is to be dropped, once the caller behind
+    /// `done` is gone.
+    async fn settle<T>(&mut self, done: &mut oneshot::Sender<T>) -> Option<Result<(), Error>> {
         loop {
             // A caller that went away is not waiting. Sending its command would run it
             // behind its back. Checked again after every login attempt.
             if done.is_closed() {
-                return false;
+                return None;
             }
-            let State::Out { login_at } = self.state else {
-                return true;
+            let State::Out { login_at, io_error } = self.state else {
+                return Some(Ok(()));
             };
+            // The caller hears of a local failure at once, as with the other families.
+            // The next attempt still runs at its time and clears the error if it gets
+            // past the local system.
+            if let Some(kind) = io_error {
+                return Some(Err(Error::Io(kind)));
+            }
             // A caller that goes away during the wait ends it, so no login packet goes
             // out for a job nobody waits for. A command's caller goes away at its
             // deadline, which frees the idle loop to notice that the last handle is gone.
             if timeout_at(login_at, done.closed()).await.is_ok() {
-                return false;
+                return None;
             }
             self.log_in().await;
         }
@@ -371,7 +393,8 @@ impl Task {
 
     /// One login attempt on a new socket, `LOGIN_WAIT` in all, name lookup included.
     /// A refusal closes the event streams. Any other failure makes the next attempt
-    /// due `LOGIN_RETRY` after the start of this one.
+    /// due `LOGIN_RETRY` after the start of this one, and an `Error::Io` is kept for
+    /// the jobs until then.
     async fn log_in(&mut self) {
         let start = Instant::now();
         let at = start + LOGIN_WAIT;
@@ -395,9 +418,18 @@ impl Task {
                 self.lines.close();
                 State::Refused
             }
-            _ => State::Out {
-                login_at: start + LOGIN_RETRY,
-            },
+            failed => {
+                // A silent or unreachable server is a timeout, and the next attempt
+                // may reach it. Only the local system refusing a socket is reported.
+                let io_error = match failed {
+                    Ok(Err(Error::Io(kind))) => Some(kind),
+                    _ => None,
+                };
+                State::Out {
+                    login_at: start + LOGIN_RETRY,
+                    io_error,
+                }
+            }
         };
     }
 }
@@ -624,7 +656,7 @@ mod tests {
         // The first attempt fails at 2 s. The next one is due at 5 s.
         sleep(secs(3)).await;
         let ready = async {
-            link.ready().await;
+            assert_eq!(link.ready().await, Ok(()));
             Instant::now()
         };
         let (ready_at, again) = tokio::join!(ready, accept_login(&mut server));
@@ -638,7 +670,7 @@ mod tests {
         let (session, mut server) = session("test");
         let mut link = session.link();
         let ready = async {
-            link.ready().await;
+            assert_eq!(link.ready().await, Ok(()));
             Instant::now()
         };
         let (ready_at, _) = tokio::join!(ready, async {
@@ -660,6 +692,37 @@ mod tests {
         // A task still serving the wait would log in again at 5 s.
         sleep(HOUR).await;
         assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_local_error_fails_ready_at_once() {
+        let (session, mut server) = session("test");
+        server.fail_next_open();
+        let start = Instant::now();
+        let mut link = session.link();
+        let denied = Ok(Err(Error::Io(std::io::ErrorKind::PermissionDenied)));
+        assert_eq!(timeout(HOUR, link.ready()).await, denied);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // A later wait neither waits for the attempt at 5 s nor starts one.
+        sleep_until(start + secs(1)).await;
+        assert_eq!(timeout(HOUR, link.ready()).await, denied);
+        assert_eq!(start.elapsed(), secs(1));
+        assert!(server.try_request().is_none(), "no login packet");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_attempt_clears_a_local_error() {
+        let (session, mut server) = session("test");
+        server.fail_next_open();
+        let start = Instant::now();
+        let mut link = session.link();
+        let first = timeout(HOUR, link.ready()).await;
+        assert!(matches!(first, Ok(Err(Error::Io(_)))), "{first:?}");
+        let socket = accept_login(&mut server).await;
+        assert_eq!(socket.at - start, secs(5));
+        assert_eq!(link.ready().await, Ok(()));
+        assert_eq!(start.elapsed(), secs(5));
+        players(&session, &mut server, &socket, 0).await;
     }
 
     #[tokio::test(start_paused = true)]

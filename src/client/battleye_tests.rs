@@ -196,6 +196,19 @@ async fn a_silent_server_is_a_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_local_socket_error_is_reported_at_once() {
+    let (client, mut server) = client();
+    server.fail_next_open();
+    let start = Instant::now();
+    assert_eq!(
+        client.command("players").await,
+        Err(Error::Io(std::io::ErrorKind::PermissionDenied))
+    );
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert!(server.try_request().is_none(), "nothing was sent");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_timeout_bounds_the_wait_for_the_login() {
     let (client, mut server) = client();
     let client = client.with_timeout(secs(1));

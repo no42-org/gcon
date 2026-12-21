@@ -11,7 +11,6 @@
 use super::Network;
 use crate::Error;
 use std::sync::Arc;
-#[cfg(feature = "source")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
@@ -25,10 +24,12 @@ pub(crate) fn fake() -> (Network, FakeServer) {
     #[cfg(feature = "source")]
     let refusing = Arc::new(AtomicBool::new(false));
     let open_delay = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let failing_open = Arc::new(AtomicBool::new(false));
     (
         Network::Fake(FakeNetwork {
             to_server,
             open_delay: open_delay.clone(),
+            failing_open: failing_open.clone(),
             #[cfg(feature = "source")]
             connections: connections_out,
             #[cfg(feature = "source")]
@@ -38,6 +39,8 @@ pub(crate) fn fake() -> (Network, FakeServer) {
             requests,
             #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
             open_delay,
+            #[cfg(feature = "battleye")]
+            failing_open,
             #[cfg(feature = "source")]
             connections,
             #[cfg(feature = "source")]
@@ -51,6 +54,8 @@ pub(crate) struct FakeNetwork {
     to_server: mpsc::UnboundedSender<Request>,
     /// How long `open` and `connect` take, like a slow name lookup.
     open_delay: Arc<std::sync::Mutex<Duration>>,
+    /// Whether the next `open` fails like a socket the operating system refuses.
+    failing_open: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedSender<Connection>,
     #[cfg(feature = "source")]
@@ -58,17 +63,20 @@ pub(crate) struct FakeNetwork {
 }
 
 impl FakeNetwork {
-    pub(super) async fn open(&self, host: &str, port: u16) -> FakeSocket {
+    pub(super) async fn open(&self, host: &str, port: u16) -> Result<FakeSocket, Error> {
         let delay = *self.open_delay.lock().unwrap();
         sleep(delay).await;
+        if self.failing_open.swap(false, Ordering::SeqCst) {
+            return Err(Error::Io(std::io::ErrorKind::PermissionDenied));
+        }
         let (back, inbox) = mpsc::unbounded_channel();
-        FakeSocket {
+        Ok(FakeSocket {
             host: host.to_string(),
             port,
             to_server: self.to_server.clone(),
             back,
             inbox: Mutex::new(inbox),
-        }
+        })
     }
 }
 
@@ -133,6 +141,9 @@ pub(crate) struct FakeServer {
     /// Only the Quake and Source client tests and the BattlEye session tests make opens slow.
     #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
     open_delay: Arc<std::sync::Mutex<Duration>>,
+    /// Only the BattlEye tests make an open fail.
+    #[cfg(feature = "battleye")]
+    failing_open: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedReceiver<Connection>,
     #[cfg(feature = "source")]
@@ -144,6 +155,13 @@ impl FakeServer {
     #[cfg(any(feature = "quake", feature = "source", feature = "battleye"))]
     pub(crate) fn set_open_delay(&self, delay: Duration) {
         *self.open_delay.lock().unwrap() = delay;
+    }
+
+    /// Makes the next `open` on the client network fail with `Error::Io(PermissionDenied)`,
+    /// like a socket the operating system refuses. Later opens work again.
+    #[cfg(feature = "battleye")]
+    pub(crate) fn fail_next_open(&self) {
+        self.failing_open.store(true, Ordering::SeqCst);
     }
 
     /// Waits for the next datagram any client socket sends.
