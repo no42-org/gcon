@@ -135,7 +135,9 @@ pub(crate) struct Session {
 #[cfg(feature = "battleye")]
 impl Session {
     /// The BattlEye session with `target`. Made on the first call, which starts nothing.
-    /// Every later call returns it, whatever target it gets.
+    /// Every later call returns it. Its target cannot differ: all clones of a client
+    /// share one server description, and only the test-only `with_network` could give
+    /// another network.
     fn battleye(&self, target: &Target<'_>) -> &Arc<crate::battleye::session::Session> {
         self.battleye.get_or_init(|| {
             let Target {

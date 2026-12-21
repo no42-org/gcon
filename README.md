@@ -188,7 +188,7 @@ A server that hides its players, such as CS:GO with `host_players_show 0`, gives
 
 BattlEye (Arma 2, Arma 3, DayZ) keeps a session in the background.
 It starts at the first command, status call or event read, and logs in again after a loss.
-A keep-alive goes out every 30 seconds.
+A keep-alive goes out 30 seconds after the last command packet.
 `status` has no public query there, so it sends `players` and needs the password.
 A command that gets no complete answer is not sent again, and the session is set up anew.
 The password is 1 to 32 bytes.

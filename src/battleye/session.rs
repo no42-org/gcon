@@ -42,6 +42,9 @@ const EVENT_BUFFER: usize = 1024;
 /// All handles of a client share one. A background task does the work.
 /// It starts with the first `link` or the first `Events::next`, logs in at once and
 /// again after every loss, and ends when the session and every `Events` are dropped.
+/// It runs on the Tokio runtime of that first use. If that runtime shuts down while
+/// handles live on, commands return `Error::Timeout` after the full timeout and
+/// `Events::next` never returns.
 pub(crate) struct Session {
     jobs: mpsc::UnboundedSender<Job>,
     /// The task, until the first use starts it.
@@ -112,6 +115,9 @@ impl Session {
     }
 }
 
+/// A way to run commands on the session, made by `Session::link`.
+/// The task serves its calls one at a time, in the order they arrive, and lives on
+/// while a link exists.
 pub(crate) struct Link {
     jobs: mpsc::UnboundedSender<Job>,
 }
@@ -167,6 +173,8 @@ impl Link {
     }
 }
 
+/// The lines the server pushes, made by `Session::events`.
+/// The session and its task live on while a stream exists, even after every client is gone.
 pub(crate) struct Events {
     /// Keeps the task alive while this stream exists.
     session: Arc<Session>,

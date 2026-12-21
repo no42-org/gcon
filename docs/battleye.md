@@ -102,13 +102,20 @@ Open the session:
   `Client::new` and `Client::events` start nothing, so both work outside a Tokio runtime.
 - Once started, the task keeps a session up until the last client and the last event stream are dropped.
   It logs in at once and logs in again whenever the session is lost.
-- Each login attempt opens a new socket, so each login comes from a new socket.
+- The task runs on the Tokio runtime of its first use.
+  If that runtime shuts down while a client or an event stream lives on, commands return `Error::Timeout` after the full timeout and `Events::next` never returns.
+- Each login attempt opens a new socket, which resolves the host name again and usually gets a new local port, so late datagrams of the old session are dropped.
   The server has to answer it anew.
   The attempt sends one login packet and waits for the answer, 2 s in all.
   The 2 s include the name lookup.
 - While no session is up, attempts start 5 s apart.
   After a lost session one attempt follows at once.
   A command never starts an extra attempt.
+  Attempts start 5 s apart, the same as the default timeout, so a call whose first login attempt gets no answer cannot use the next one and returns `Error::Timeout`.
+  The next call finds the session up if the second attempt worked.
+- An attempt that fails because the local system refuses a socket operation gives `Error::Io` at once to every call that waits for a login, and the call sends nothing.
+  This lasts until the next attempt, 5 s later, gets past the local system.
+  Silence and an unreachable server still make a call wait until its timeout.
 - A refused login (`00 00`) ends the work for good.
   Every later command gets `Error::Auth`, and every event stream ends with `None`.
   Silence does not do this.

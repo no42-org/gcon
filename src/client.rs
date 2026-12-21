@@ -26,6 +26,10 @@ const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A handle to one game server. Cheap to clone. Keep one per server and clone it.
 ///
+/// For a BattlEye game all clones share one session, kept by a task on the Tokio runtime
+/// of its first use. If that runtime shuts down while a clone or an event stream lives on,
+/// commands return `Error::Timeout` after the full timeout and `Events::next` never returns.
+///
 /// All calls on a client and its clones run one at a time, in call order.
 /// Each waits a minimum gap after the previous send to the server:
 /// the game's command gap before a command, its status gap before a status query.
@@ -103,6 +107,9 @@ impl Client {
     /// For commands and status it also bounds opening the socket or the Source connection,
     /// which resolves the host name.
     /// For a BattlEye game it bounds the wait for a login in the same way, before the send.
+    /// Login attempts start 5 seconds apart, the same as the default timeout, so a call
+    /// whose first login attempt gets no answer cannot use the next one and returns
+    /// `Error::Timeout`. The next call finds the session up if the second attempt worked.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
@@ -182,8 +189,10 @@ impl Client {
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
-    /// Dropping the future before the command is sent leaves the queue and sends nothing.
-    /// Once sent, the exchange runs to its end even if the future is dropped.
+    /// Dropping the future before its exchange starts leaves the queue and sends nothing.
+    /// Once the exchange has started, it runs to its end even if the future is dropped.
+    /// The exchange starts once the socket or connection is open, and for a BattlEye game
+    /// once the session is up for the call.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
         self.command_after(self.server.game.profile().pacing, command)
             .await
