@@ -204,6 +204,24 @@ async fn a_local_socket_error_is_reported_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_host_name_that_does_not_resolve_is_a_timeout() {
+    let (client, mut server) = client();
+    server.set_unresolved(true);
+    let start = Instant::now();
+    assert_eq!(client.command("players").await, Err(Error::Timeout));
+    assert_eq!(start.elapsed(), secs(5));
+    assert!(server.try_request().is_none(), "nothing was sent");
+
+    // The name resolves from now on. The next attempt finds the server.
+    server.set_unresolved(false);
+    let call = run(&client, "players");
+    let socket = accept_login(&mut server).await;
+    assert_eq!(server.request().await.bytes, COMMAND_PLAYERS_0);
+    assert!(socket.reply(&REPLY_OK_0));
+    assert_eq!(call.await.unwrap(), Ok("OK".into()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_timeout_bounds_the_wait_for_the_login() {
     let (client, mut server) = client();
     let client = client.with_timeout(secs(1));

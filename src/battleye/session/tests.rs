@@ -493,6 +493,20 @@ async fn a_slow_name_lookup_is_bounded() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_name_that_does_not_resolve_is_a_timeout_until_it_does() {
+    let (session, mut server) = session("test");
+    server.set_unresolved(true);
+    let start = Instant::now();
+    let call = run(&session, "players", secs(5));
+    assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+    assert_eq!(start.elapsed(), secs(5));
+    assert!(server.try_request().is_none(), "no socket was opened");
+    server.set_unresolved(false);
+    let socket = accept_login(&mut server).await;
+    players(&session, &mut server, &socket, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_login_answer_still_counts() {
     // Accepted at 1.9 s: the command goes out, and an answer 3 s later is in time.
     {
@@ -1244,6 +1258,32 @@ async fn a_failed_send_of_a_command_is_an_io_error_and_ends_the_session() {
     assert_eq!(start.elapsed(), Duration::ZERO);
     let again = accept_login(&mut server).await;
     assert_eq!(again.at, start);
+    players(&session, &mut server, &again, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_receive_on_an_idle_session_is_followed_by_a_login() {
+    let (session, mut server, socket) = up().await;
+    let start = Instant::now();
+    assert!(socket.fail_recv());
+    let again = accept_login(&mut server).await;
+    assert_eq!(again.at, start, "the next login starts at once");
+    assert!(!socket.reply(&REPLY_OK_0), "the old socket is closed");
+    players(&session, &mut server, &again, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_receive_during_a_command_is_an_io_error_and_ends_the_session() {
+    let (session, mut server, socket) = up().await;
+    let call = run(&session, "players", secs(5));
+    let sent = server.request().await;
+    assert_eq!(sent.bytes, packet::command(0, b"players"));
+    sleep(secs(1)).await;
+    assert!(socket.fail_recv());
+    let denied = Err(Error::Io(std::io::ErrorKind::PermissionDenied));
+    assert_eq!(call.await.unwrap(), denied);
+    let again = accept_login(&mut server).await;
+    assert_eq!(again.at - sent.at, secs(1), "the next login starts at once");
     players(&session, &mut server, &again, 0).await;
 }
 
