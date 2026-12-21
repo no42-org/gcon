@@ -731,6 +731,26 @@ async fn a_keep_alive_goes_out_after_thirty_idle_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_long_wait_for_an_answer_sends_nothing() {
+    // The server wants a command packet every 45 s. A keep-alive during the wait
+    // would cut a split answer off, so none goes out.
+    let (session, mut server, socket) = up().await;
+    let start = Instant::now();
+    let call = run(&session, "players", secs(120));
+    assert_eq!(server.request().await.bytes, COMMAND_PLAYERS_0);
+    sleep_until(start + secs(90)).await;
+    assert!(server.try_request().is_none(), "no packet for 90 s");
+    assert!(socket.reply(&REPLY_OK_0));
+    assert_eq!(call.await.unwrap(), text("OK"));
+    // The keep-alive counts from the command packet, so it is long due.
+    let sent = server.request().await;
+    assert_eq!(
+        (sent.bytes.as_slice(), sent.at - start),
+        (&KEEPALIVE_1[..], secs(90))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_command_moves_the_keep_alive() {
     let (session, mut server, socket) = up().await;
     let start = Instant::now();
@@ -1255,6 +1275,28 @@ fn a_command_after_its_runtime_shut_down_is_a_timeout_at_once() {
         assert_eq!(start.elapsed(), Duration::ZERO, "nothing can answer");
         assert!(server.try_request().is_none(), "nothing is left to send");
     });
+}
+
+#[test]
+fn the_idle_task_logs_in_when_an_attempt_is_due() {
+    // A task that skips a due attempt spins and never yields, which hangs a test on
+    // its runtime. So the scenario runs on a thread of its own, and this thread
+    // bounds it in real time.
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        runtime().block_on(async {
+            let (session, mut server) = session("test");
+            drop(session.link());
+            let first = server.request().await;
+            login_again(&mut server, &first).await;
+            let second = server.request().await;
+            let _ = done.send(second.at - first.at);
+        });
+    });
+    let gap = result
+        .recv_timeout(secs(30))
+        .expect("a second login attempt without a command");
+    assert_eq!(gap, secs(5));
 }
 
 #[test]

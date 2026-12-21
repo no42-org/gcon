@@ -139,6 +139,7 @@ Run a command:
   A command that waited until its deadline gives `Error::Timeout`, is not sent, and leaves the session up.
 - Commands are 100 ms apart.
   Nothing else is sent while a command waits for its answer, except acknowledgements.
+  That holds for a wait above 45 s too, which needs a timeout that long: a keep-alive would cut a split answer off.
 - An answer is complete when a plain answer arrives, or when every part of a split answer is there.
   Parts may arrive in any order, and a repeated part is ignored.
 - A command without a complete answer in time ends the session and returns `Error::Timeout`.
