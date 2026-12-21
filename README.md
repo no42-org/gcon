@@ -93,6 +93,11 @@ Anyone on the network path can read it.
 The command may still have run.
 gcon never sends a command twice.
 
+A Source reply ends when the server answers an end marker.
+A long reply that is still arriving at the timeout is returned cut, as `Ok`.
+A server that never answers the marker makes every command take the whole timeout, 5 seconds by default.
+`Client::with_timeout` sets that bound.
+
 Keep one `Client` per server and clone it.
 All clones share one queue, one pacing clock and one password latch.
 

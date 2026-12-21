@@ -116,6 +116,10 @@ impl Client {
     /// sends after the first reply packet.
     /// A command that answers and then closes the connection or goes silent, such as
     /// `changelevel`, returns its text so far.
+    /// A long reply that is still arriving at the timeout is cut the same way, and the
+    /// call returns `Ok` with the part that came.
+    /// A server that never answers the marker makes every command take the whole
+    /// timeout, so `with_timeout` bounds how long such a command holds the client.
     /// For Source, `Error::Timeout` means no reply packet came.
     /// The connection is kept between commands. When it is lost, the next command
     /// opens a new one and sends the password again.
