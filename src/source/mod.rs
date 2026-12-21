@@ -26,10 +26,11 @@ const MAX_COMMAND: usize = 510;
 /// The id of the auth response that rejects the password.
 const REJECTED: i32 = -1;
 
-/// Checks and encodes a command. `Error::Auth` for an empty password. Sends nothing.
-/// Checks the command, then the password.
-/// `Error::Invalid` for an empty command, a control character in it, or one above
-/// 510 bytes, and for a NUL in the password or one above 1010 bytes.
+/// Checks the command, then the password, and returns both as bytes. Sends nothing.
+/// `Error::Invalid` for a command that holds a control character, is empty, or is
+/// above 510 bytes.
+/// `Error::Auth` for an empty password.
+/// `Error::Invalid` for a password that holds a NUL or is above 1010 bytes.
 pub(crate) fn request(password: &str, command: &str) -> Result<Request, Error> {
     // A line break ends the console line and a NUL ends the packet body.
     if command.contains(char::is_control) {
