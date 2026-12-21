@@ -6,8 +6,12 @@
 //! The seam between the client and the protocol families.
 //! The client knows only this module. Each family sits behind one `match` arm.
 
-use crate::net::{Network, Socket};
-use crate::{Error, Status};
+use crate::net::Network;
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+use crate::net::Socket;
+use crate::{Error, Event, Status};
+#[cfg(feature = "battleye")]
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// How to talk to one game. Copy, so an exchange can take it into its task.
@@ -19,6 +23,8 @@ pub(crate) enum Protocol {
     GoldSrc,
     #[cfg(feature = "source")]
     Source,
+    #[cfg(feature = "battleye")]
+    BattlEye,
 }
 
 /// A ready way to run one command on one server. Made by `Protocol::open`.
@@ -29,6 +35,8 @@ pub(crate) enum Link {
     GoldSrc(Socket),
     #[cfg(feature = "source")]
     Source(crate::source::Session),
+    #[cfg(feature = "battleye")]
+    BattlEye(crate::battleye::session::Link),
 }
 
 /// A connection the client keeps between two commands. Opaque to the client.
@@ -40,6 +48,8 @@ pub(crate) enum Kept {
 
 /// A command the server will read as given. Made by `Protocol::request`.
 pub(crate) struct Request {
+    /// Empty for BattlEye, whose session sends the password at login.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     pub password: Vec<u8>,
     pub command: Vec<u8>,
 }
@@ -51,6 +61,7 @@ pub(crate) enum Reply {
     BadPassword,
     /// The server refused for a reason that can end without a new client:
     /// no password set, a ban, a missing privilege. `Error::Auth`, no latch.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     Refused,
 }
 
@@ -68,6 +79,8 @@ impl Link {
             Link::GoldSrc(socket) => crate::goldsrc::command(socket, request, deadline).await,
             #[cfg(feature = "source")]
             Link::Source(session) => session.command(request, deadline).await,
+            #[cfg(feature = "battleye")]
+            Link::BattlEye(link) => link.command(request, deadline).await,
         }
     }
 
@@ -83,6 +96,9 @@ impl Link {
             Link::GoldSrc(_) => None,
             #[cfg(feature = "source")]
             Link::Source(session) => session.into_kept().map(Kept::Source),
+            // The client's `Session` keeps the BattlEye session.
+            #[cfg(feature = "battleye")]
+            Link::BattlEye(_) => None,
         }
     }
 }
@@ -95,7 +111,55 @@ pub(crate) struct Target<'a> {
     pub password: &'a str,
 }
 
+/// What a family keeps for the whole life of a client, shared by all its clones
+/// and event streams. Opaque to the client. Only BattlEye keeps anything.
+#[derive(Default)]
+pub(crate) struct Session {
+    /// Made on first use, for the client's one target.
+    #[cfg(feature = "battleye")]
+    battleye: OnceLock<Arc<crate::battleye::session::Session>>,
+}
+
+#[cfg(feature = "battleye")]
+impl Session {
+    /// The BattlEye session with `target`. Made on the first call, which starts nothing.
+    /// Every later call returns it, whatever target it gets.
+    fn battleye(&self, target: &Target<'_>) -> &Arc<crate::battleye::session::Session> {
+        self.battleye.get_or_init(|| {
+            let Target {
+                network,
+                host,
+                port,
+                password,
+            } = *target;
+            let session =
+                crate::battleye::session::Session::new(network.clone(), host, port, password);
+            Arc::new(session)
+        })
+    }
+}
+
+/// Where the lines a server pushes come from.
+pub(crate) enum Pushed {
+    /// This game pushes nothing.
+    Never,
+    #[cfg(feature = "battleye")]
+    BattlEye(crate::battleye::session::Events),
+}
+
+impl Pushed {
+    /// The next event, or `None` once no event can come. Never returns for `Never`.
+    pub(crate) async fn next(&mut self) -> Option<Event> {
+        match self {
+            Pushed::Never => std::future::pending().await,
+            #[cfg(feature = "battleye")]
+            Pushed::BattlEye(events) => events.next().await,
+        }
+    }
+}
+
 /// A game's public status query. Copy, so an exchange can take it into its task.
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
 #[derive(Clone, Copy)]
 pub(crate) enum Query {
     #[cfg(feature = "quake")]
@@ -106,6 +170,7 @@ pub(crate) enum Query {
     Source,
 }
 
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
 impl Query {
     /// How long one attempt may take, from its first send.
     pub(crate) fn wait(self) -> Duration {
@@ -139,7 +204,14 @@ impl Query {
 /// How a game reports its status.
 pub(crate) enum StatusSource {
     /// A public query on a socket of its own.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     Query(Query),
+    /// The answer to a console command. It needs the password and takes a turn as a command.
+    #[cfg(feature = "battleye")]
+    Command {
+        command: &'static str,
+        parse: fn(&str) -> Result<Status, Error>,
+    },
 }
 
 impl Protocol {
@@ -154,31 +226,45 @@ impl Protocol {
             Protocol::GoldSrc => crate::goldsrc::request(password, command),
             #[cfg(feature = "source")]
             Protocol::Source => crate::source::request(password, command),
+            #[cfg(feature = "battleye")]
+            Protocol::BattlEye => crate::battleye::request(password, command),
         }
     }
 
     /// Readies one command and sends nothing the server acts on.
     /// Takes `kept` when the server has not closed it, otherwise opens anew.
     /// Resolves the host name. A name that does not resolve is `Error::Timeout`.
-    pub(crate) async fn open(self, target: &Target<'_>, kept: Option<Kept>) -> Result<Link, Error> {
-        let Target {
-            network,
-            host,
-            port,
-            ..
-        } = *target;
+    /// A game with a session in the background uses the one in `session`, which
+    /// starts it.
+    pub(crate) async fn open(
+        self,
+        target: &Target<'_>,
+        kept: Option<Kept>,
+        session: &Session,
+    ) -> Result<Link, Error> {
         // A datagram family never keeps a connection, so it never gets one here.
-        match (self, kept) {
+        // `session` is in the match, so a build without the family that uses it
+        // still uses it.
+        match (self, kept, session) {
             #[cfg(feature = "quake")]
-            (Protocol::Quake(d), _) => Ok(Link::Quake(d, network.open(host, port).await?)),
+            (Protocol::Quake(d), ..) => Ok(Link::Quake(
+                d,
+                target.network.open(target.host, target.port).await?,
+            )),
             #[cfg(feature = "goldsrc")]
-            (Protocol::GoldSrc, _) => Ok(Link::GoldSrc(network.open(host, port).await?)),
+            (Protocol::GoldSrc, ..) => Ok(Link::GoldSrc(
+                target.network.open(target.host, target.port).await?,
+            )),
             #[cfg(feature = "source")]
-            (Protocol::Source, kept) => {
+            (Protocol::Source, kept, _) => {
                 let kept = kept.map(|Kept::Source(session)| session);
-                let session = crate::source::open(network, host, port, kept).await?;
+                let session =
+                    crate::source::open(target.network, target.host, target.port, kept).await?;
                 Ok(Link::Source(session))
             }
+            // The session task opens its own sockets.
+            #[cfg(feature = "battleye")]
+            (Protocol::BattlEye, _, session) => Ok(Link::BattlEye(session.battleye(target).link())),
         }
     }
 
@@ -191,6 +277,30 @@ impl Protocol {
             Protocol::GoldSrc => StatusSource::Query(Query::GoldSrc),
             #[cfg(feature = "source")]
             Protocol::Source => StatusSource::Query(Query::Source),
+            #[cfg(feature = "battleye")]
+            Protocol::BattlEye => StatusSource::Command {
+                command: "players",
+                parse: crate::battleye::players::parse,
+            },
+        }
+    }
+
+    /// The lines the server pushes. Uses the game's session in `session`, and
+    /// starts nothing.
+    pub(crate) fn events(self, target: &Target<'_>, session: &Session) -> Pushed {
+        // Both are in the match, so a build without the family that uses them
+        // still uses them.
+        match (self, target, session) {
+            #[cfg(feature = "quake")]
+            (Protocol::Quake(_), ..) => Pushed::Never,
+            #[cfg(feature = "goldsrc")]
+            (Protocol::GoldSrc, ..) => Pushed::Never,
+            #[cfg(feature = "source")]
+            (Protocol::Source, ..) => Pushed::Never,
+            #[cfg(feature = "battleye")]
+            (Protocol::BattlEye, target, session) => {
+                Pushed::BattlEye(session.battleye(target).events())
+            }
         }
     }
 
@@ -203,6 +313,8 @@ impl Protocol {
             Protocol::GoldSrc => crate::goldsrc::quote(value),
             #[cfg(feature = "source")]
             Protocol::Source => crate::source::quote(value),
+            #[cfg(feature = "battleye")]
+            Protocol::BattlEye => crate::battleye::quote(value),
         }
     }
 }

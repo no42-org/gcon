@@ -80,6 +80,15 @@ pub enum Game {
     /// Any other game on the Source engine (SRCDS).
     #[cfg(feature = "source")]
     OtherSource,
+    /// Arma 2 and its expansions. RCon listens on the game port, 2302 by default.
+    #[cfg(feature = "battleye")]
+    Arma2,
+    /// Arma 3. Has no default RCon port: give the `RConPort` from `BEServer_x64.cfg`.
+    #[cfg(feature = "battleye")]
+    Arma3,
+    /// DayZ. Has no default RCon port: give the `RConPort` from `BEServer_x64.cfg`.
+    #[cfg(feature = "battleye")]
+    DayZ,
 }
 
 /// What the client needs to know about a game.
@@ -97,7 +106,7 @@ pub(crate) struct Profile {
 type Pacing = (Duration, Duration);
 
 /// The same gap before a command and before a status query, in milliseconds.
-#[cfg(any(feature = "quake", feature = "goldsrc"))]
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "battleye"))]
 const fn shared(ms: u64) -> Pacing {
     (Duration::from_millis(ms), Duration::from_millis(ms))
 }
@@ -118,6 +127,10 @@ const GOLDSRC_PACING: Pacing = shared(1500);
 /// A status query sends up to 4, so back-to-back status calls stay under that.
 #[cfg(feature = "source")]
 const SOURCE_PACING: Pacing = (Duration::from_millis(100), Duration::from_millis(1500));
+/// No limit is documented, and the session sends one command at a time.
+/// Status is a command too, so it gets the same gap.
+#[cfg(feature = "battleye")]
+const BATTLEYE_PACING: Pacing = shared(100);
 
 impl Game {
     pub(crate) fn profile(self) -> Profile {
@@ -170,6 +183,11 @@ impl Game {
             | Game::CounterStrikeGlobalOffensive
             | Game::CounterStrike2
             | Game::OtherSource => (Some(27015), SOURCE_PACING, Protocol::Source),
+            #[cfg(feature = "battleye")]
+            Game::Arma2 => (Some(2302), BATTLEYE_PACING, Protocol::BattlEye),
+            // The server admin picks the port. A guess would end in a timeout that names no cause.
+            #[cfg(feature = "battleye")]
+            Game::Arma3 | Game::DayZ => (None, BATTLEYE_PACING, Protocol::BattlEye),
         };
         Profile {
             default_port,
@@ -195,6 +213,8 @@ mod tests {
             Protocol::GoldSrc => matches!(actual, Protocol::GoldSrc),
             #[cfg(feature = "source")]
             Protocol::Source => matches!(actual, Protocol::Source),
+            #[cfg(feature = "battleye")]
+            Protocol::BattlEye => matches!(actual, Protocol::BattlEye),
         }
     }
 
@@ -279,6 +299,15 @@ mod tests {
                 Game::OtherSource,
             ]
             .map(|game| (game, Some(27015), 100, 1500, Protocol::Source)),
+        );
+        #[cfg(feature = "battleye")]
+        expected.extend(
+            [
+                (Game::Arma2, Some(2302), 100, 100),
+                (Game::Arma3, None, 100, 100),
+                (Game::DayZ, None, 100, 100),
+            ]
+            .map(|(game, port, gap, status_gap)| (game, port, gap, status_gap, Protocol::BattlEye)),
         );
         for (game, port, gap, status_gap, protocol) in expected {
             let profile = game.profile();

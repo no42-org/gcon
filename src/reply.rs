@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
 /// Silence that ends an RCON reply. The protocols do not mark the last datagram.
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
 pub(crate) const QUIET: Duration = Duration::from_millis(100);
 /// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
 pub(crate) const MAX_REPLY: usize = 1 << 20;

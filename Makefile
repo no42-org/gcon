@@ -18,6 +18,8 @@ check:
 	cargo test --no-default-features --features goldsrc
 	cargo clippy --no-default-features --features source --all-targets -- -D warnings
 	cargo test --no-default-features --features source
+	cargo clippy --no-default-features --features battleye --all-targets -- -D warnings
+	cargo test --no-default-features --features battleye
 	cargo test
 
 # The crate builds on its declared rust-version.

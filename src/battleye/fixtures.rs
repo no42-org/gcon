@@ -3,7 +3,41 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! Whole datagrams from library tests and one live Arma 3 capture.
+//! Whole datagrams from library tests and one live Arma 3 capture,
+//! and builders for other datagrams.
+
+use super::packet;
+use crate::net::fake::{self, FakeServer};
+
+/// A datagram with a valid CRC around `payload`.
+pub(crate) fn datagram(payload: &[u8]) -> Vec<u8> {
+    packet::encode(&[payload])
+}
+
+/// The plain answer `text` to command `seq`.
+pub(crate) fn reply(seq: u8, text: &[u8]) -> Vec<u8> {
+    datagram(&[&[1, seq], text].concat())
+}
+
+/// Part `index` of `count` of the answer to command `seq`.
+pub(crate) fn part(seq: u8, count: u8, index: u8, text: &[u8]) -> Vec<u8> {
+    datagram(&[&[1, seq, 0, count, index], text].concat())
+}
+
+/// Server message number `seq`.
+pub(crate) fn message(seq: u8, text: &str) -> Vec<u8> {
+    datagram(&[&[2, seq], text.as_bytes()].concat())
+}
+
+/// Waits for the login packet of the password `test` to 10.0.0.5:2306 and accepts it.
+/// The returned request reaches the socket of that login.
+pub(crate) async fn accept_login(server: &mut FakeServer) -> fake::Request {
+    let login = server.request().await;
+    assert_eq!(login.bytes, LOGIN_TEST);
+    assert_eq!((login.host.as_str(), login.port), ("10.0.0.5", 2306));
+    assert!(login.reply(&LOGIN_ACCEPTED));
+    login
+}
 
 /// `login(b"test")`.
 pub(crate) const LOGIN_TEST: [u8; 12] = [

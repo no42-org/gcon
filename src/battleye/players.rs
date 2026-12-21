@@ -47,13 +47,13 @@ fn is_footer(line: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// One row: number, address, ping, GUID, then the name.
+/// One row: number, address, ping, GUID, then a name that is not empty.
 fn player(row: &str) -> Result<Player, Error> {
     let (number, rest) = column(row);
     let (_address, rest) = column(rest);
     let (ping, rest) = column(rest);
     let (guid, name) = column(rest);
-    if number.parse::<u32>().is_err() || guid.is_empty() {
+    if number.parse::<u32>().is_err() || guid.is_empty() || name.is_empty() {
         return Err(Error::Protocol);
     }
     let ping: i32 = ping.parse().map_err(|_| Error::Protocol)?;
@@ -144,6 +144,8 @@ mod tests {
             PLAYERS.replace("Players on server:", "Other:"),
             PLAYERS.replace(&"-".repeat(50), ""),
             row("0   1.2.3.4:2304   5"),
+            row("0   1.2.3.4:2304   5   -"),
+            row("0   1.2.3.4:2304   5   -   "),
             row("x   1.2.3.4:2304   5   - bob"),
             row("0   1.2.3.4:2304   abc   - bob"),
         ];

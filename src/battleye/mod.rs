@@ -3,9 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Task 3 removes this.
-#![allow(dead_code)]
-
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub(crate) mod packet;
@@ -16,7 +13,8 @@ use crate::Error;
 use crate::protocol::Request;
 use packet::{MAX_COMMAND, MAX_PASSWORD};
 
-/// Checks the command, then the password, and returns both as bytes. Sends nothing.
+/// Checks the command, then the password, and returns the command as bytes. Sends nothing.
+/// The request holds no password, because the session sends it at login.
 /// `Error::Invalid` for a command that is empty, is above 1391 bytes or holds a
 /// control character. The server reads an empty command as a keep-alive.
 /// `Error::Auth` for an empty password.
@@ -38,7 +36,9 @@ pub(crate) fn request(password: &str, command: &str) -> Result<Request, Error> {
         return Err(Error::Invalid("password cannot be sent to this game"));
     }
     Ok(Request {
-        password: password.as_bytes().to_vec(),
+        // The session sends the password at login.
+        #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+        password: Vec::new(),
         command: command.as_bytes().to_vec(),
     })
 }
@@ -69,9 +69,8 @@ mod tests {
     }
 
     #[test]
-    fn request_carries_the_bytes() {
+    fn request_carries_the_command() {
         let request = request("secret", "say -1 hi").unwrap();
-        assert_eq!(request.password, b"secret");
         assert_eq!(request.command, b"say -1 hi");
     }
 

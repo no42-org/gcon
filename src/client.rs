@@ -6,7 +6,9 @@
 //! The public client: ordering, pacing, deadlines and the password latch.
 
 use crate::net::Network;
-use crate::protocol::{Kept, Link, Protocol, Reply, StatusSource, Target};
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+use crate::protocol::Query;
+use crate::protocol::{self, Kept, Link, Protocol, Pushed, Reply, StatusSource, Target};
 use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
@@ -18,7 +20,8 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Status attempts stop once the next one could not end this long after the first send.
+/// Status query attempts stop once the next one could not end this long after the first send.
+#[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
 const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A handle to one game server. Cheap to clone. Keep one per server and clone it.
@@ -38,6 +41,8 @@ pub struct Client {
     latched: Arc<AtomicBool>,
     /// The running status query, or `None` when none runs.
     status_query: Arc<std::sync::Mutex<Option<PendingStatus>>>,
+    /// What the game's family keeps for the life of the client and its event streams.
+    session: Arc<protocol::Session>,
 }
 
 /// What a call learns from the calls before it.
@@ -72,6 +77,10 @@ impl Client {
     /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
     /// A Source password may hold any character but a NUL, up to 1010 bytes.
     /// A Source command is 1 to 510 bytes without a control character.
+    /// A BattlEye password is 1 to 32 bytes without a control character.
+    /// A BattlEye command is 1 to 1,391 bytes without a control character.
+    /// Arma 3 and DayZ have no default port. Give the `RConPort` from `BEServer_x64.cfg`,
+    /// or every call is `Error::Invalid`.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -85,6 +94,7 @@ impl Client {
             turn: Arc::default(),
             latched: Arc::default(),
             status_query: Arc::default(),
+            session: Arc::default(),
         }
     }
 
@@ -92,6 +102,8 @@ impl Client {
     /// For commands it is the reply deadline, counted from the send.
     /// For commands and status it also bounds opening the socket or the Source connection,
     /// which resolves the host name.
+    /// For a BattlEye command it counts from when the call's turn comes, and it also
+    /// covers the wait for a login.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
@@ -123,6 +135,17 @@ impl Client {
     /// For Source, `Error::Timeout` means no reply packet came.
     /// The connection is kept between commands. When it is lost, the next command
     /// opens a new one and sends the password again.
+    ///
+    /// For a BattlEye game the client keeps a session in the background.
+    /// It logs in with the first command, status call or event, and logs in again
+    /// whenever the session is lost.
+    /// A command waits for a login when no session is up.
+    /// A command that gets no complete answer in time is `Error::Timeout`, ends the
+    /// session and is not sent again.
+    /// A command sent to a server that restarted within the last 36 seconds can be
+    /// lost that way.
+    /// A refused login latches like a rejected password.
+    /// A server with RCon off is silent, so a command to it is `Error::Timeout`.
     ///
     /// `Error::Auth` means the server rejected the password, has none set, or the
     /// password is empty. `command` also returns `Error::Auth` when the server
@@ -158,15 +181,20 @@ impl Client {
     /// Dropping the future before the command is sent leaves the queue and sends nothing.
     /// Once sent, the exchange runs to its end even if the future is dropped.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
+        self.command_after(self.server.game.profile().pacing, command)
+            .await
+    }
+
+    /// Runs `command` as `Client::command` does, `gap` after the previous send.
+    async fn command_after(&self, gap: Duration, command: &str) -> Result<String, Error> {
         let target = self.target()?;
         let protocol = self.protocol();
         let request = protocol.request(&target, command)?;
         self.check_latch()?;
 
-        let pacing = self.server.game.profile().pacing;
         let deadline = self.timeout;
         let latched = self.latched.clone();
-        let open = |kept: &mut Option<Kept>| protocol.open(&target, kept.take());
+        let open = |kept: &mut Option<Kept>| protocol.open(&target, kept.take(), &self.session);
         let exchange = move |mut link: Link| async move {
             let result = match link.command(request, deadline).await {
                 Ok(Reply::Text(text)) => Ok(text),
@@ -174,18 +202,27 @@ impl Client {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
+                #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
                 Ok(Reply::Refused) => Err(Error::Auth),
                 Err(err) => Err(err),
             };
             (result, link.into_kept())
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
-        self.send_in_turn(pacing, || self.check_latch(), open, exchange)
+        self.send_in_turn(gap, || self.check_latch(), open, exchange)
             .await?
             .result
     }
 
     /// Server name, map, player limit and players, from the game's public query.
+    ///
+    /// For a BattlEye game it sends `players` as a command instead.
+    /// That needs the password and respects the latch.
+    /// It uses the client's timeout and gets one attempt.
+    /// It fills only the players' names and pings.
+    /// A trailing ` (Lobby)` is removed from a name.
+    /// Calls made while it runs share its result.
+    /// The rest of this text is about the public query of the other games.
     ///
     /// Needs no password, and works after a rejected password latched the client.
     /// Calls made on this client and its clones while a query runs get that query's
@@ -240,13 +277,26 @@ impl Client {
         }
     }
 
-    /// Sends status attempts until one gets a reply or the next could not end in time.
-    /// Attempts wait the status gap, which may differ from the command gap.
-    /// Only `Timeout` is retried.
+    /// The status, the way the game reports it. Waits the status gap, which may
+    /// differ from the command gap.
     async fn query_status(&self) -> Result<Status, Error> {
+        let gap = self.server.game.profile().status_pacing;
+        match self.protocol().status_source() {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+            StatusSource::Query(query) => self.run_query(gap, query).await,
+            #[cfg(feature = "battleye")]
+            StatusSource::Command { command, parse } => self
+                .command_after(gap, command)
+                .await
+                .and_then(|text| parse(&text)),
+        }
+    }
+
+    /// Sends `query` attempts, each `pacing` after the previous send, until one gets
+    /// a reply or the next could not end in time. Only `Timeout` is retried.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
+    async fn run_query(&self, pacing: Duration, query: Query) -> Result<Status, Error> {
         let target = self.target()?;
-        let StatusSource::Query(query) = self.protocol().status_source();
-        let pacing = self.server.game.profile().status_pacing;
         let wait = query.wait();
         let mut first_send = None;
         loop {
@@ -268,14 +318,23 @@ impl Client {
     /// or change the command there is refused with `Error::Invalid`.
     /// That covers Quake 2 and QuakeWorld. Elite Force, Soldier of Fortune 2 and
     /// Medal of Honor get the same rule, because their quoting is unverified.
+    /// BattlEye commands have no known quoting either.
+    /// For a BattlEye game a value that is empty or holds whitespace, a control
+    /// character, `"` or `;` is refused. Address players by their number there.
     pub fn quote(&self, value: &str) -> Result<String, Error> {
         self.protocol().quote(value)
     }
 
-    /// Lines the server pushes on its own. Quake-family, GoldSrc and Source servers
-    /// push nothing, so `next` never returns.
+    /// Lines the server pushes on its own. Starts nothing, and works without a Tokio runtime.
+    /// Quake-family, GoldSrc and Source servers push nothing, so `next` never returns.
+    /// BattlEye servers push console lines, see [`Events::next`].
+    /// For an address the client cannot use, `next` never returns either.
     pub fn events(&self) -> Events {
-        Events { _private: () }
+        let pushed = match self.target() {
+            Ok(target) => self.protocol().events(&target, &self.session),
+            Err(_) => Pushed::Never,
+        };
+        Events { pushed }
     }
 
     fn protocol(&self) -> Protocol {
@@ -354,6 +413,7 @@ impl Client {
             Ok(link) => link,
             Err(err) => {
                 return Ok(Sent {
+                    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
                     at: sent_at,
                     result: Err(err),
                 });
@@ -371,6 +431,7 @@ impl Client {
         });
         // A panic in the exchange is a bug in reply handling, not the caller's.
         Ok(Sent {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
             at: sent_at,
             result: task.await.unwrap_or(Err(Error::Protocol)),
         })
@@ -379,7 +440,8 @@ impl Client {
 
 /// What `send_in_turn` returns once an exchange ran.
 struct Sent<T> {
-    /// The time of the send, or of the failed open.
+    /// The time of the send, or of the failed open. Only status queries need it.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     at: Instant,
     result: Result<T, Error>,
 }
@@ -439,7 +501,7 @@ fn split_address(address: &str) -> Option<(&str, Option<u16>)> {
 
 /// Lines a server pushes on its own, from [`Client::events`].
 pub struct Events {
-    _private: (),
+    pushed: Pushed,
 }
 
 impl Events {
@@ -447,8 +509,18 @@ impl Events {
     /// `None` once no line can ever arrive again.
     /// Quake-family, GoldSrc and Source servers push nothing, so for them this never
     /// returns at all.
+    ///
+    /// BattlEye servers push console lines.
+    /// The first `next` on any stream of a client starts its session.
+    /// The session lives on while a stream exists, even after the client is dropped.
+    /// Each message becomes one event per line. Empty lines are dropped.
+    /// The line about the client's own login is among them.
+    /// A stream holds 1,024 lines. A reader that falls behind gets `Event::Missed` once,
+    /// then the oldest lines still held.
+    /// `None` once the server has refused the password, or at once for a password
+    /// it cannot take.
     pub async fn next(&mut self) -> Option<Event> {
-        std::future::pending().await
+        self.pushed.next().await
     }
 }
 
@@ -461,6 +533,9 @@ pub enum Event {
     /// This many lines were dropped because the reader was too slow. The next event is the oldest line still held.
     Missed(u64),
 }
+
+#[cfg(all(test, feature = "battleye"))]
+mod battleye_tests;
 
 #[cfg(all(test, feature = "quake"))]
 mod tests {

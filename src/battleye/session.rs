@@ -520,41 +520,11 @@ mod tests {
         (Arc::new(session), server)
     }
 
-    /// A datagram with a valid CRC around `payload`.
-    fn datagram(payload: &[u8]) -> Vec<u8> {
-        packet::encode(&[payload])
-    }
-
-    /// The plain answer `text` to command `seq`.
-    fn reply(seq: u8, text: &[u8]) -> Vec<u8> {
-        datagram(&[&[1, seq], text].concat())
-    }
-
-    /// Part `index` of `count` of the answer to command `seq`.
-    fn part(seq: u8, count: u8, index: u8, text: &[u8]) -> Vec<u8> {
-        datagram(&[&[1, seq, 0, count, index], text].concat())
-    }
-
-    /// Server message number `seq`.
-    fn message(seq: u8, text: &str) -> Vec<u8> {
-        datagram(&[&[2, seq], text.as_bytes()].concat())
-    }
-
-    /// Waits for the login packet of the password `test` to 10.0.0.5:2306 and accepts it.
-    /// The returned request reaches the socket of that login.
-    async fn login(server: &mut FakeServer) -> fake::Request {
-        let login = server.request().await;
-        assert_eq!(login.bytes, LOGIN_TEST);
-        assert_eq!((login.host.as_str(), login.port), ("10.0.0.5", 2306));
-        assert!(login.reply(&LOGIN_ACCEPTED));
-        login
-    }
-
     /// A session with the password `test`, logged in now, without a command.
     async fn up() -> (Arc<Session>, FakeServer, fake::Request) {
         let (session, mut server) = session("test");
         drop(session.link());
-        let socket = login(&mut server).await;
+        let socket = accept_login(&mut server).await;
         (session, server, socket)
     }
 
@@ -566,6 +536,7 @@ mod tests {
     ) -> JoinHandle<Result<Reply, Error>> {
         let mut link = session.link();
         let request = Request {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
             password: Vec::new(),
             command: command.as_bytes().to_vec(),
         };
@@ -610,7 +581,7 @@ mod tests {
     async fn the_first_command_logs_in_and_runs() {
         let (session, mut server) = session("test");
         let call = run(&session, "players", secs(5));
-        let socket = login(&mut server).await;
+        let socket = accept_login(&mut server).await;
         assert_eq!(server.request().await.bytes, COMMAND_PLAYERS_0);
         assert!(socket.reply(&REPLY_OK_0));
         assert_eq!(call.await.unwrap(), text("OK"));
@@ -752,7 +723,7 @@ mod tests {
         server.request().await;
         socket.reply(&part(0, 0, 0, b"x"));
         assert_eq!(call.await.unwrap(), Err(Error::Protocol));
-        let again = login(&mut server).await;
+        let again = accept_login(&mut server).await;
         assert!(!socket.reply(b"x"), "the old socket is closed");
         players(&session, &mut server, &again, 0).await;
     }
@@ -872,7 +843,7 @@ mod tests {
         assert_eq!(start.elapsed(), secs(5));
         assert!(server.try_request().is_none(), "no socket was opened");
         server.set_open_delay(Duration::ZERO);
-        let socket = login(&mut server).await;
+        let socket = accept_login(&mut server).await;
         players(&session, &mut server, &socket, 0).await;
     }
 
@@ -1012,7 +983,7 @@ mod tests {
         let third = run(&session, "players", secs(5));
         assert_eq!(server.request().await.bytes, packet::command(2, b"players"));
         assert_eq!(third.await.unwrap(), Err(Error::Timeout));
-        let again = login(&mut server).await;
+        let again = accept_login(&mut server).await;
         players(&session, &mut server, &again, 0).await;
         sleep(secs(1)).await;
         assert!(server.try_request().is_none(), "the fourth is sent once");
@@ -1310,7 +1281,7 @@ mod tests {
         let call = run(&session, "players", secs(5));
         server.request().await;
         assert_eq!(call.await.unwrap(), Err(Error::Timeout));
-        let again = login(&mut server).await;
+        let again = accept_login(&mut server).await;
         again.reply(&message(0, "b"));
         assert_eq!(next(&mut events).await, line("b"));
     }
@@ -1355,7 +1326,7 @@ mod tests {
         let (session, mut server) = session("test");
         let mut events = session.events();
         drop(session.link());
-        let socket = login(&mut server).await;
+        let socket = accept_login(&mut server).await;
         socket.reply(&message(0, "first"));
         assert_eq!(next(&mut events).await, line("first"));
     }
