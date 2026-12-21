@@ -156,7 +156,11 @@ impl Session {
 /// Where the lines a server pushes come from.
 pub(crate) enum Pushed {
     /// This game pushes nothing.
+    #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     Never,
+    /// This game pushes lines, but the client cannot reach a server.
+    #[cfg(feature = "battleye")]
+    Ended,
     #[cfg(feature = "battleye")]
     BattlEye(crate::battleye::session::Events),
 }
@@ -165,7 +169,10 @@ impl Pushed {
     /// The next event, or `None` once no event can come. Never returns for `Never`.
     pub(crate) async fn next(&mut self) -> Option<Event> {
         match self {
+            #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
             Pushed::Never => std::future::pending().await,
+            #[cfg(feature = "battleye")]
+            Pushed::Ended => None,
             #[cfg(feature = "battleye")]
             Pushed::BattlEye(events) => events.next().await,
         }
@@ -308,8 +315,9 @@ impl Protocol {
     }
 
     /// The lines the server pushes. Uses the game's session in `session`, and
-    /// starts nothing.
-    pub(crate) fn events(self, target: &Target<'_>, session: &Session) -> Pushed {
+    /// starts nothing. `target` is `None` for an address the client cannot use.
+    /// A stream of a game that pushes lines ends at once then.
+    pub(crate) fn events(self, target: Option<&Target<'_>>, session: &Session) -> Pushed {
         // Both are in the match, so a build without the family that uses them
         // still uses them.
         match (self, target, session) {
@@ -320,9 +328,11 @@ impl Protocol {
             #[cfg(feature = "source")]
             (Protocol::Source, ..) => Pushed::Never,
             #[cfg(feature = "battleye")]
-            (Protocol::BattlEye, target, session) => {
+            (Protocol::BattlEye, Some(target), session) => {
                 Pushed::BattlEye(session.battleye(target).events())
             }
+            #[cfg(feature = "battleye")]
+            (Protocol::BattlEye, None, _) => Pushed::Ended,
         }
     }
 

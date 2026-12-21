@@ -53,11 +53,6 @@ async fn silent_for_an_hour(server: &mut FakeServer) -> bool {
     server.try_request().is_none()
 }
 
-/// Whether `events` yields nothing for an hour.
-async fn pending_for_an_hour(events: &mut Events) -> bool {
-    timeout(HOUR, events.next()).await.is_err()
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_command_returns_its_answer() {
     let (client, mut server) = client();
@@ -81,7 +76,7 @@ async fn a_game_without_a_default_port_needs_one() {
         let invalid = Error::Invalid("this game has no default port");
         assert_eq!(client.command("players").await, Err(invalid.clone()));
         assert_eq!(client.status().await, Err(invalid));
-        assert!(pending_for_an_hour(&mut client.events()).await);
+        assert_eq!(timeout(HOUR, client.events().next()).await, Ok(None));
         assert!(server.try_request().is_none(), "{game:?}");
     }
 }
@@ -445,9 +440,9 @@ async fn events_keep_the_session_after_the_client_is_dropped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn events_of_a_malformed_address_never_yield() {
+async fn events_of_a_malformed_address_end_at_once() {
     let (client, mut server) = client_for(Game::Arma3, "a b", "test");
-    assert!(pending_for_an_hour(&mut client.events()).await);
+    assert_eq!(timeout(HOUR, client.events().next()).await, Ok(None));
     assert!(server.try_request().is_none());
 }
 

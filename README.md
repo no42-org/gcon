@@ -223,6 +223,7 @@ async fn main() {
 
 The first `next` starts the session.
 `next` returns `None` once the server has refused the password.
+It returns `None` at once for an address the client cannot use, such as one without a port.
 
 ## Develop
 

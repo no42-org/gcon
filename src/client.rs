@@ -341,12 +341,10 @@ impl Client {
     /// Lines the server pushes on its own. Starts nothing, and works without a Tokio runtime.
     /// Quake-family, GoldSrc and Source servers push nothing, so `next` never returns.
     /// BattlEye servers push console lines, see [`Events::next`].
-    /// For an address the client cannot use, `next` never returns either.
+    /// For a BattlEye address the client cannot use, `next` returns `None` at once.
     pub fn events(&self) -> Events {
-        let pushed = match self.target() {
-            Ok(target) => self.protocol().events(&target, &self.session),
-            Err(_) => Pushed::Never,
-        };
+        let target = self.target().ok();
+        let pushed = self.protocol().events(target.as_ref(), &self.session);
         Events { pushed }
     }
 
@@ -531,7 +529,8 @@ impl Events {
     /// A stream holds 1,024 lines. A reader that falls behind gets `Event::Missed` once,
     /// then the oldest lines still held.
     /// `None` once the server has refused the password, or at once for a password
-    /// it cannot take.
+    /// it cannot take or an address the client cannot use, such as one without a
+    /// port for a game that has no default port.
     pub async fn next(&mut self) -> Option<Event> {
         self.pushed.next().await
     }

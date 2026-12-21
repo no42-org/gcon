@@ -193,7 +193,7 @@ Ports:
 
 - Arma 2 uses 2302 without a port.
 - Arma 3 and DayZ have no default port.
-  An address without a port gives `Error::Invalid` on every call, and `events()` never yields.
+  An address without a port gives `Error::Invalid` on every call, and its event stream ends at once with `None`.
   The admin picks `RConPort`, and a guess would end in a timeout that names no cause.
 
 Every login shows in the server's console and to every other RCon client.
