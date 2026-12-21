@@ -5,8 +5,8 @@
 
 //! The public client: ordering, pacing, deadlines and the password latch.
 
-use crate::net::{Network, Socket};
-use crate::protocol::{Protocol, Reply};
+use crate::net::Network;
+use crate::protocol::{Kept, Link, Protocol, Reply};
 use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
@@ -23,21 +23,30 @@ const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A handle to one game server. Cheap to clone. Keep one per server and clone it.
 ///
-/// All calls on a client and its clones run one at a time, in call order,
-/// with the game's minimum gap between two sends to the server.
+/// All calls on a client and its clones run one at a time, in call order.
+/// Each waits a minimum gap after the previous send to the server:
+/// the game's command gap before a command, its status gap before a status query.
 #[derive(Clone)]
 pub struct Client {
     server: Arc<Server>,
     timeout: Duration,
     network: Network,
     /// Calls take turns through this lock, in call order.
-    /// It holds the time of the last send or failed socket open.
-    turn: Arc<Mutex<Option<Instant>>>,
+    turn: Arc<Mutex<Turn>>,
     /// Set once the server rejects the password. Then no command is sent again.
     /// Set while holding the turn and read again once a turn comes, so the lock orders it.
     latched: Arc<AtomicBool>,
     /// The running status query, or `None` when none runs.
     status_query: Arc<std::sync::Mutex<Option<PendingStatus>>>,
+}
+
+/// What a call learns from the calls before it.
+#[derive(Default)]
+struct Turn {
+    /// The time of the last send or failed open.
+    last_send: Option<Instant>,
+    /// The connection the last command left for the next one.
+    kept: Option<Kept>,
 }
 
 /// Where a status query's result appears. Holds `None` until the query ends.
@@ -61,6 +70,8 @@ impl Client {
     /// A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
     /// Games on the Quake 3 engine also refuse `%`.
     /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
+    /// A Source password may hold any character but a NUL, up to 1010 bytes.
+    /// A Source command is 1 to 510 bytes without a control character.
     pub fn new(game: Game, address: &str, password: &str) -> Client {
         Client {
             server: Arc::new(Server {
@@ -70,7 +81,7 @@ impl Client {
                 password: password.to_string(),
             }),
             timeout: DEFAULT_TIMEOUT,
-            network: Network::Udp,
+            network: Network::Real,
             turn: Arc::default(),
             latched: Arc::default(),
             status_query: Arc::default(),
@@ -79,7 +90,8 @@ impl Client {
 
     /// Replaces the timeout of 5 seconds for this handle and its later clones.
     /// For commands it is the reply deadline, counted from the send.
-    /// For commands and status it also bounds opening the socket, which resolves the host name.
+    /// For commands and status it also bounds opening the socket or the Source connection,
+    /// which resolves the host name.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }
@@ -92,11 +104,26 @@ impl Client {
 
     /// Runs one console command and returns its output.
     ///
-    /// The protocol does not mark the end of a reply, so the output ends after 100 ms
-    /// without a datagram. Output that pauses longer is cut, and the call still returns `Ok`.
     /// The command is sent at most once and never retried.
     /// `Error::Timeout` means no complete reply was seen. The command may still have run.
+    ///
+    /// Quake-family and GoldSrc servers do not mark the end of a reply, so the output
+    /// ends after 100 ms without a datagram. Output that pauses longer is cut, and the
+    /// call still returns `Ok`.
     /// A reply whose last datagram arrives within 100 ms of the timeout is a `Timeout` too.
+    ///
+    /// A Source reply ends at the server's answer to an end marker, which the client
+    /// sends after the first reply packet.
+    /// A command that answers and then closes the connection or goes silent, such as
+    /// `changelevel`, returns its text so far.
+    /// A long reply that is still arriving at the timeout is cut the same way, and the
+    /// call returns `Ok` with the part that came.
+    /// A server that never answers the marker makes every command take the whole
+    /// timeout, so `with_timeout` bounds how long such a command holds the client.
+    /// For Source, `Error::Timeout` means no reply packet came.
+    /// The connection is kept between commands. When it is lost, the next command
+    /// opens a new one and sends the password again.
+    ///
     /// `Error::Auth` means the server rejected the password, has none set, or the
     /// password is empty. `command` also returns `Error::Auth` when the server
     /// has banned the address, or when the address lacks the privilege to use RCON (GoldSrc).
@@ -108,8 +135,11 @@ impl Client {
     /// each exchange, so on ReHLDS gcon alone does not reach that limit.
     /// Valve's closed build is unchecked and a NAT may keep one port, so the latch
     /// still makes gcon send a rejected password only once.
-    /// A ban, a missing privilege, a missing server password or a stale challenge
-    /// (GoldSrc `Bad challenge.`) does not latch.
+    /// A Source server without a password answers like a wrong password, so it latches too.
+    /// A ban, a missing privilege, a stale challenge (GoldSrc `Bad challenge.`) or a
+    /// Quake-family or GoldSrc server without a password does not latch.
+    /// Neither does a Source server that closes the connection right after the password,
+    /// as it does for a banned address.
     /// The next command asks the server again.
     /// Output that looks like the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
@@ -117,8 +147,11 @@ impl Client {
     /// For GoldSrc it is a reply whose first datagram starts with the line
     /// `Bad rcon_password.`. Such a rejection counts even if the reply then
     /// times out or holds a broken datagram.
+    /// Source answers the password apart from any output, so output never latches there.
     /// `Error::Protocol` means the server sent something unexpected, such as the
-    /// GoldSrc reject packet for a stale challenge. Nothing ran and nothing latches.
+    /// GoldSrc reject packet for a stale challenge, after which nothing ran.
+    /// A Source command that gets `Error::Protocol` may have run.
+    /// Nothing latches.
     /// `Error::Invalid` means nothing was sent.
     /// Put every player name through [`Client::quote`] before it goes into `command`.
     ///
@@ -130,21 +163,24 @@ impl Client {
         let request = protocol.request(&self.server.password, command)?;
         self.check_latch()?;
 
+        let pacing = self.server.game.profile().pacing;
         let deadline = self.timeout;
         let latched = self.latched.clone();
-        let exchange = move |socket| async move {
-            let reply = protocol.command(socket, request, deadline).await?;
-            match reply {
-                Reply::Text(text) => Ok(text),
-                Reply::BadPassword => {
+        let open = |kept: &mut Option<Kept>| protocol.open(&self.network, host, port, kept.take());
+        let exchange = move |mut link: Link| async move {
+            let result = match link.command(request, deadline).await {
+                Ok(Reply::Text(text)) => Ok(text),
+                Ok(Reply::BadPassword) => {
                     latched.store(true, Ordering::Relaxed);
                     Err(Error::Auth)
                 }
-                Reply::Refused => Err(Error::Auth),
-            }
+                Ok(Reply::Refused) => Err(Error::Auth),
+                Err(err) => Err(err),
+            };
+            (result, link.into_kept())
         };
         // A call queued behind a rejected one finds the latch set once its turn comes.
-        self.send_in_turn(host, port, || self.check_latch(), exchange)
+        self.send_in_turn(pacing, || self.check_latch(), open, exchange)
             .await?
             .result
     }
@@ -154,19 +190,24 @@ impl Client {
     /// Needs no password, and works after a rejected password latched the client.
     /// Calls made on this client and its clones while a query runs get that query's
     /// result. They send nothing of their own.
-    /// Each query attempt takes a turn with the commands and keeps the game's pacing.
+    /// Each query attempt takes a turn with the commands and waits the game's status gap
+    /// after the previous send.
     /// A silent server is asked again while the next attempt can end within 2 seconds
     /// of the first send. A Quake-family attempt waits 500 ms for the reply.
-    /// A GoldSrc query needs up to four round trips, so it gets the whole 2 seconds
-    /// and one attempt.
+    /// A GoldSrc or Source query needs up to four round trips, so it gets the whole
+    /// 2 seconds and one attempt.
+    /// A status query leaves the kept Source connection open.
     /// So a call ends within 2 seconds of the first send, plus the time to open each
     /// socket, which the client's timeout bounds. Commands that queue between two
     /// attempts delay the later attempt further.
     /// `Error::Timeout` means no attempt got a reply.
-    /// `Error::Auth` means a GoldSrc server answered with text, such as its ban notice.
-    /// It is not asked again.
+    /// `Error::Auth` means a GoldSrc or Source server answered with text, such as its
+    /// ban notice. It is not asked again.
     ///
-    /// GoldSrc servers report no ping and no variables.
+    /// GoldSrc and Source servers report no ping and no variables.
+    /// A Source server that answers the info query but not the players query gives a
+    /// status without players, after the whole 2 seconds.
+    /// The one made-up entry a CS:GO server sends in place of its players is left out.
     ///
     /// The query finishes even if every caller is dropped.
     pub async fn status(&self) -> Result<Status, Error> {
@@ -200,16 +241,19 @@ impl Client {
     }
 
     /// Sends status attempts until one gets a reply or the next could not end in time.
+    /// Attempts wait the status gap, which may differ from the command gap.
     /// Only `Timeout` is retried.
     async fn query_status(&self) -> Result<Status, Error> {
         let (host, port) = self.target()?;
         let protocol = self.protocol();
-        let pacing = self.server.game.profile().pacing;
+        let pacing = self.server.game.profile().status_pacing;
         let wait = protocol.status_wait();
         let mut first_send = None;
         loop {
-            let exchange = |socket| protocol.status(socket, wait);
-            let Sent { at, result } = self.send_in_turn(host, port, || Ok(()), exchange).await?;
+            // A status query has its own socket and leaves the kept connection alone.
+            let open = |_: &mut Option<Kept>| self.network.open(host, port);
+            let exchange = |socket| async move { (protocol.status(socket, wait).await, None) };
+            let Sent { at, result } = self.send_in_turn(pacing, || Ok(()), open, exchange).await?;
             let first_send = *first_send.get_or_insert(at);
             let next_ends = at + pacing + wait;
             if result != Err(Error::Timeout) || next_ends > first_send + STATUS_DEADLINE {
@@ -228,8 +272,8 @@ impl Client {
         self.protocol().quote(value)
     }
 
-    /// Lines the server pushes on its own. Quake-family and GoldSrc servers push nothing,
-    /// so `next` never returns.
+    /// Lines the server pushes on its own. Quake-family, GoldSrc and Source servers
+    /// push nothing, so `next` never returns.
     pub fn events(&self) -> Events {
         Events { _private: () }
     }
@@ -254,45 +298,53 @@ impl Client {
         }
     }
 
-    /// Runs `exchange` on a socket to `host:port` as this client's next send.
+    /// Runs `exchange` on what `open` makes, as this client's next send.
     ///
     /// Waits for the turn, which comes after all earlier calls on this client and its clones.
     /// Then calls `admit`, whose error ends the call with nothing sent.
-    /// Then waits until the game's pacing has passed since the previous send.
-    /// Then opens the socket, which resolves the host name. An open that takes longer
-    /// than the client's timeout is `Error::Timeout`.
+    /// Then waits until `gap` has passed since the previous send.
+    /// Then calls `open` with the connection the last command kept, if any.
+    /// `open` takes that connection or leaves it, and sends nothing the server acts on.
+    /// It may resolve the host name. An open that takes longer than the client's
+    /// timeout is `Error::Timeout`.
+    /// A connection that `open` takes leaves the turn at once, before the open runs.
+    /// So it is lost when the open fails, times out, or the caller drops the future
+    /// during the open.
     /// A failed open counts as a send for pacing, so the next call waits one gap after it.
     /// Dropping the returned future up to here sends nothing.
     /// `exchange` then runs in a task of its own that keeps the turn until it ends,
     /// so it finishes even if the returned future is dropped.
+    /// It yields its result and maybe a connection to keep.
+    /// `Some` replaces the connection the turn holds. `None` leaves the turn's slot as it is.
     ///
     /// The outer error is the one from `admit`. Otherwise returns the time of the send,
     /// or of the failed open, with the result of the open and the exchange.
-    async fn send_in_turn<T, F>(
+    async fn send_in_turn<L, T, O, F>(
         &self,
-        host: &str,
-        port: u16,
+        gap: Duration,
         admit: impl FnOnce() -> Result<(), Error>,
-        exchange: impl FnOnce(Socket) -> F,
+        open: impl FnOnce(&mut Option<Kept>) -> O,
+        exchange: impl FnOnce(L) -> F,
     ) -> Result<Sent<T>, Error>
     where
         T: Send + 'static,
-        F: Future<Output = Result<T, Error>> + Send + 'static,
+        O: Future<Output = Result<L, Error>>,
+        F: Future<Output = (Result<T, Error>, Option<Kept>)> + Send + 'static,
     {
         let mut turn = self.turn.clone().lock_owned().await;
         admit()?;
-        if let Some(last_send) = *turn {
-            sleep_until(last_send + self.server.game.profile().pacing).await;
+        if let Some(last_send) = turn.last_send {
+            sleep_until(last_send + gap).await;
         }
-        let opened = timeout(self.timeout, self.network.open(host, port))
+        let opened = timeout(self.timeout, open(&mut turn.kept))
             .await
             .unwrap_or(Err(Error::Timeout));
-        // The exchange sends at once on an open socket, so this is the time of the send.
+        // The exchange sends at once on an open link, so this is the time of the send.
         // A failed open is stamped too, so retries of an unresolvable host keep the gap.
         let sent_at = Instant::now();
-        *turn = Some(sent_at);
-        let socket = match opened {
-            Ok(socket) => socket,
+        turn.last_send = Some(sent_at);
+        let link = match opened {
+            Ok(link) => link,
             Err(err) => {
                 return Ok(Sent {
                     at: sent_at,
@@ -300,9 +352,13 @@ impl Client {
                 });
             }
         };
-        let exchange = exchange(socket);
+        let exchange = exchange(link);
         let task = tokio::spawn(async move {
-            let result = exchange.await;
+            let (result, kept) = exchange.await;
+            // Stored before the turn passes on, so the next command can take it.
+            if kept.is_some() {
+                turn.kept = kept;
+            }
             drop(turn);
             result
         });
@@ -370,7 +426,8 @@ pub struct Events {
 impl Events {
     /// The next pushed line.
     /// `None` once no line can ever arrive again.
-    /// Quake-family and GoldSrc servers push nothing, so for them this never returns at all.
+    /// Quake-family, GoldSrc and Source servers push nothing, so for them this never
+    /// returns at all.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::pending().await
     }
@@ -1028,7 +1085,8 @@ mod tests {
 mod goldsrc_tests {
     use super::*;
     use crate::a2s;
-    use crate::goldsrc::fixtures::{BAN_NOTICE, C, CH, assert_lan_party, info, players, print};
+    use crate::a2s::fixtures::{CH, assert_lan_party, info, players};
+    use crate::goldsrc::fixtures::{BAN_NOTICE, C, print};
     use crate::goldsrc::packet::CHALLENGE_REQUEST;
     use crate::net::fake::{FakeServer, Request, fake};
     use tokio::time::sleep;
@@ -1265,5 +1323,421 @@ mod goldsrc_tests {
     fn goldsrc_quote() {
         let client = Client::new(Game::CounterStrike16, "h", "p");
         assert_eq!(client.quote("a b"), Ok("\"a b\"".into()));
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+mod source_tests {
+    use super::*;
+    use crate::a2s;
+    use crate::a2s::fixtures::{assert_lan_party, info, players};
+    use crate::net::fake::{Connection, FakeServer, fake};
+    use crate::source::fixtures::{packet, packet_at, serve_auth};
+    use crate::source::packet::{AUTH, AUTH_RESPONSE, COMMAND, MARKER_TAIL, RESPONSE, encode};
+    use tokio::task::JoinHandle;
+    use tokio::time::sleep;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn client_with(password: &str) -> (Client, FakeServer) {
+        let (net, server) = fake();
+        let client = Client::new(Game::CounterStrikeSource, "10.0.0.5", password).with_network(net);
+        (client, server)
+    }
+
+    fn client() -> (Client, FakeServer) {
+        client_with("secret")
+    }
+
+    /// Reads one command packet and answers it with `text` the Source 1 way:
+    /// the reply, then the mirror of the marker and `MARKER_TAIL`.
+    /// Returns the command and when the client sent it.
+    async fn serve(connection: &mut Connection, text: &str) -> (String, Instant) {
+        let (command, at) = packet_at(connection).await;
+        assert_eq!(command.kind, COMMAND, "a command, not the password");
+        connection.send(&encode(command.id, RESPONSE, text.as_bytes()));
+        let marker = packet(connection).await;
+        assert_eq!((marker.kind, marker.body.as_slice()), (RESPONSE, &b""[..]));
+        connection.send(&encode(marker.id, RESPONSE, b""));
+        connection.send(&encode(marker.id, RESPONSE, MARKER_TAIL));
+        (String::from_utf8(command.body).unwrap(), at)
+    }
+
+    /// Runs `command` on a new connection, accepts the password and answers with `text`.
+    /// Returns the result and the server end of the connection.
+    /// The client sends the password as it connects, so `Connection::at` is its time.
+    async fn answered(
+        client: &Client,
+        server: &mut FakeServer,
+        command: &str,
+        text: &str,
+    ) -> (Result<String, Error>, Connection) {
+        tokio::join!(client.command(command), async {
+            let mut connection = server.connection().await;
+            serve_auth(&mut connection).await;
+            assert_eq!(serve(&mut connection, text).await.0, command);
+            connection
+        })
+    }
+
+    /// Runs `command` on the kept `connection` and answers with `text`.
+    async fn answered_on(
+        client: &Client,
+        connection: &mut Connection,
+        command: &str,
+        text: &str,
+    ) -> Result<String, Error> {
+        let (result, (sent, _)) = tokio::join!(client.command(command), serve(connection, text));
+        assert_eq!(sent, command);
+        result
+    }
+
+    /// Reads the auth packet and rejects the password the Source 1 way:
+    /// an empty response value, then the auth response with id -1.
+    async fn reject_password(connection: &mut Connection) {
+        let auth = packet(connection).await;
+        assert_eq!(auth.kind, AUTH);
+        connection.send(&encode(auth.id, RESPONSE, b""));
+        connection.send(&encode(-1, AUTH_RESPONSE, b""));
+    }
+
+    /// Spawns one `command` call per entry, in order, each on its own clone.
+    fn spawn_all(
+        client: &Client,
+        commands: &[&'static str],
+    ) -> Vec<JoinHandle<Result<String, Error>>> {
+        commands
+            .iter()
+            .map(|&command| {
+                let client = client.clone();
+                tokio::spawn(async move { client.command(command).await })
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_command_round_trip() {
+        let (client, mut server) = client();
+        let (result, mut connection) =
+            answered(&client, &mut server, "status", "hostname: x\n").await;
+        assert_eq!(result, Ok("hostname: x\n".into()));
+        assert!(connection.try_received().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_default_port_is_27015() {
+        let (client, mut server) = client();
+        let (_, connection) = answered(&client, &mut server, "status", "").await;
+        assert_eq!(
+            (connection.host.as_str(), connection.port),
+            ("10.0.0.5", 27015)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_commands_share_one_connection() {
+        let (client, mut server) = client();
+        let (result, mut connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        // `serve` checks that the next packet is the command, not a second password.
+        let result = answered_on(&client, &mut connection, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+        assert!(server.try_connection().is_none());
+        assert!(connection.try_received().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_clones_share_the_connection() {
+        let (client, mut server) = client();
+        let clone = client.clone();
+        let (result, mut connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        let result = answered_on(&clone, &mut connection, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+        assert!(server.try_connection().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_commands_are_100_ms_apart() {
+        let (client, mut server) = client();
+        let calls = spawn_all(&client, &["a", "b"]);
+        let mut connection = server.connection().await;
+        let (auth, auth_at) = packet_at(&mut connection).await;
+        assert_eq!(auth.kind, AUTH);
+        connection.send(&encode(auth.id, RESPONSE, b""));
+        connection.send(&encode(auth.id, AUTH_RESPONSE, b""));
+        let (_, a_at) = serve(&mut connection, "").await;
+        let (_, b_at) = serve(&mut connection, "").await;
+        assert_eq!(a_at, auth_at);
+        assert_eq!(b_at - auth_at, ms(100));
+        for call in calls {
+            assert_eq!(call.await.unwrap(), Ok("".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_reconnects_after_the_server_closed() {
+        let (client, mut server) = client();
+        let (result, connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        connection.close();
+        // `answered` checks the password on the new connection.
+        let (result, mut connection) = answered(&client, &mut server, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+        assert!(connection.try_received().is_none(), "the command came once");
+        assert!(server.try_connection().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_changelevel_then_next_command() {
+        let (client, mut server) = client();
+        let (result, ()) = tokio::join!(client.command("changelevel de_dust2"), async {
+            let mut connection = server.connection().await;
+            serve_auth(&mut connection).await;
+            let command = packet(&mut connection).await;
+            assert_eq!(command.body, b"changelevel de_dust2");
+            connection.send(&encode(command.id, RESPONSE, b""));
+            connection.close();
+        });
+        assert_eq!(result, Ok("".into()));
+        let (result, _) = answered(&client, &mut server, "status", "hostname: x\n").await;
+        assert_eq!(result, Ok("hostname: x\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_timeout_drops_the_connection() {
+        let (client, mut server) = client();
+        let (result, (connection, command, sent)) = tokio::join!(client.command("a"), async {
+            let mut connection = server.connection().await;
+            serve_auth(&mut connection).await;
+            let (command, sent) = packet_at(&mut connection).await;
+            (connection, command, sent)
+        });
+        assert_eq!(result, Err(Error::Timeout));
+        assert_eq!(Instant::now() - sent, ms(5000));
+        assert!(connection.is_closed(), "the client closed it");
+        assert!(!connection.send(&encode(command.id, RESPONSE, b"late")));
+        let (result, _) = answered(&client, &mut server, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_timeout_on_a_kept_connection_drops_it() {
+        let (client, mut server) = client();
+        let (result, mut connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        // The second command goes out on the kept connection and gets no answer.
+        let (result, (command, sent)) =
+            tokio::join!(client.command("b"), packet_at(&mut connection));
+        assert_eq!(command.kind, COMMAND, "a command, not the password");
+        assert_eq!(result, Err(Error::Timeout));
+        assert_eq!(Instant::now() - sent, ms(5000));
+        // `answered` checks that the third command sends the password on a new connection.
+        let (result, _) = answered(&client, &mut server, "c", "c\n").await;
+        assert_eq!(result, Ok("c\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_bad_password_latches() {
+        let (client, mut server) = client();
+        let (result, mut connection) = tokio::join!(client.command("a"), async {
+            let mut connection = server.connection().await;
+            reject_password(&mut connection).await;
+            connection
+        });
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_connection().is_none());
+        assert!(connection.try_received().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_closed_after_the_password_does_not_latch() {
+        let (client, mut server) = client();
+        let (result, ()) = tokio::join!(client.command("a"), async {
+            let mut connection = server.connection().await;
+            assert_eq!(packet(&mut connection).await.kind, AUTH);
+            connection.close();
+        });
+        assert_eq!(result, Err(Error::Auth));
+        // `answered` checks that the new connection carries the password again.
+        let (result, _) = answered(&client, &mut server, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_queued_command_behind_a_rejection_sends_nothing() {
+        let (client, mut server) = client();
+        let mut calls = spawn_all(&client, &["a", "b"]).into_iter();
+        let mut connection = server.connection().await;
+        reject_password(&mut connection).await;
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Auth));
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Auth));
+        assert!(server.try_connection().is_none());
+        assert!(connection.try_received().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_refused_connection_is_a_timeout_and_does_not_latch() {
+        let (client, mut server) = client();
+        server.refuse_connections();
+        assert_eq!(client.command("a").await, Err(Error::Timeout));
+        assert!(server.try_connection().is_none());
+        assert!(!client.latched.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_slow_connect_times_out() {
+        let (client, mut server) = client();
+        let client = client.with_timeout(ms(1000));
+        server.set_open_delay(ms(2000));
+        let before = Instant::now();
+        assert_eq!(client.command("a").await, Err(Error::Timeout));
+        assert_eq!(Instant::now() - before, ms(1000));
+        assert!(server.try_connection().is_none(), "nothing sent");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_invalid_input_opens_no_connection() {
+        let (client, mut server) = client();
+        for command in ["", &"x".repeat(511), "a\nb"] {
+            assert!(
+                matches!(client.command(command).await, Err(Error::Invalid(_))),
+                "{command:?}"
+            );
+        }
+        assert!(server.try_connection().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_empty_password_opens_no_connection() {
+        let (client, mut server) = client_with("");
+        assert_eq!(client.command("a").await, Err(Error::Auth));
+        assert!(server.try_connection().is_none());
+        assert!(!client.latched.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_dropped_call_finishes_and_keeps_the_connection() {
+        let (client, mut server) = client();
+        let mut call = Box::pin(client.command("a"));
+        let (mut connection, command) = tokio::select! {
+            _ = &mut call => unreachable!("the server has not answered"),
+            sent = async {
+                let mut connection = server.connection().await;
+                serve_auth(&mut connection).await;
+                let command = packet(&mut connection).await;
+                (connection, command)
+            } => sent,
+        };
+        drop(call);
+        assert!(connection.send(&encode(command.id, RESPONSE, b"a\n")));
+        let marker = packet(&mut connection).await;
+        connection.send(&encode(marker.id, RESPONSE, b""));
+        connection.send(&encode(marker.id, RESPONSE, MARKER_TAIL));
+        let result = answered_on(&client, &mut connection, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+        assert!(server.try_connection().is_none());
+    }
+
+    fn spawn_status(client: &Client) -> JoinHandle<Result<Status, Error>> {
+        let client = client.clone();
+        tokio::spawn(async move { client.status().await })
+    }
+
+    /// Answers the info and players requests of one status query.
+    /// Returns when the client sent the info request.
+    async fn serve_status(server: &mut FakeServer) -> Instant {
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::info_request(None));
+        request.reply(&info());
+        let sent = request.at;
+        let request = server.request().await;
+        assert_eq!(request.bytes, a2s::players_request(None));
+        request.reply(&players());
+        sent
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_status_round_trip() {
+        let (client, mut server) = client();
+        let (result, mut connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+        assert!(!connection.is_closed(), "the kept connection stays open");
+        let result = answered_on(&client, &mut connection, "b", "b\n").await;
+        assert_eq!(result, Ok("b\n".into()));
+        assert!(server.try_connection().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_status_works_when_latched() {
+        let (client, mut server) = client();
+        let (result, _connection) = tokio::join!(client.command("a"), async {
+            let mut connection = server.connection().await;
+            reject_password(&mut connection).await;
+            connection
+        });
+        assert_eq!(result, Err(Error::Auth));
+        let call = spawn_status(&client);
+        serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_status_waits_1500_ms_after_a_command() {
+        let (client, mut server) = client();
+        let (result, connection) = answered(&client, &mut server, "a", "").await;
+        assert_eq!(result, Ok("".into()));
+        let call = spawn_status(&client);
+        let sent = serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+        assert_eq!(sent - connection.at, ms(1500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_command_waits_100_ms_after_a_status() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let sent = serve_status(&mut server).await;
+        assert_lan_party(call.await.unwrap().unwrap());
+        let (result, connection) = answered(&client, &mut server, "a", "").await;
+        assert_eq!(result, Ok("".into()));
+        assert_eq!(connection.at - sent, ms(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_silent_server_gets_one_status_query() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        let a = server.request().await;
+        assert_eq!(a.bytes, a2s::info_request(None));
+        assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+        assert_eq!(Instant::now() - a.at, ms(2000));
+        assert!(server.try_request().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_banned_status_is_auth_and_not_retried() {
+        let (client, mut server) = client();
+        let call = spawn_status(&client);
+        server
+            .request()
+            .await
+            .reply(b"\xff\xff\xff\xfflBanned by server\n\0");
+        assert_eq!(call.await.unwrap(), Err(Error::Auth));
+        sleep(ms(5000)).await;
+        assert!(server.try_request().is_none());
+    }
+
+    #[test]
+    fn source_quote() {
+        let client = Client::new(Game::CounterStrikeSource, "h", "p");
+        assert_eq!(client.quote("a b"), Ok("\"a b\"".into()));
+        assert!(matches!(client.quote("a\"b"), Err(Error::Invalid(_))));
     }
 }

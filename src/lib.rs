@@ -10,10 +10,10 @@
     doc = "RCON client library for retro game servers."
 )]
 
-#[cfg(not(any(feature = "quake", feature = "goldsrc")))]
+#[cfg(not(any(feature = "quake", feature = "goldsrc", feature = "source")))]
 compile_error!("gcon needs at least one protocol family feature, for example `quake`");
 
-#[cfg(feature = "goldsrc")]
+#[cfg(any(feature = "goldsrc", feature = "source"))]
 mod a2s;
 mod client;
 mod error;
@@ -25,6 +25,8 @@ mod protocol;
 #[cfg(feature = "quake")]
 mod quake;
 mod reply;
+#[cfg(feature = "source")]
+mod source;
 mod status;
 mod text;
 

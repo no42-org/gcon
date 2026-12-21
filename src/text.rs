@@ -11,7 +11,7 @@ pub(crate) fn decode(bytes: &[u8]) -> String {
 }
 
 /// Decodes UTF-8 text. Invalid bytes become U+FFFD. Never fails.
-#[cfg(feature = "goldsrc")]
+#[cfg(any(feature = "goldsrc", feature = "source"))]
 pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -57,7 +57,7 @@ mod tests {
         assert_eq!(decode(b"J\xf6rg\x80"), "J\u{f6}rg\u{80}");
     }
 
-    #[cfg(feature = "goldsrc")]
+    #[cfg(any(feature = "goldsrc", feature = "source"))]
     #[test]
     fn decode_utf8_replaces_invalid_bytes() {
         assert_eq!(decode_utf8(b"J\xc3\xb6rg \xff"), "J\u{f6}rg \u{fffd}");

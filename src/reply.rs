@@ -7,6 +7,7 @@
 
 use crate::Error;
 use crate::net::Socket;
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 use crate::protocol::Reply;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
@@ -14,7 +15,7 @@ use tokio::time::{Instant, timeout_at};
 /// Silence that ends an RCON reply. The protocols do not mark the last datagram.
 pub(crate) const QUIET: Duration = Duration::from_millis(100);
 /// The largest joined command reply, in bytes. Bounds memory for a server that never stops.
-const MAX_REPLY: usize = 1 << 20;
+pub(crate) const MAX_REPLY: usize = 1 << 20;
 
 /// The next datagram, or `None` if none arrives before `at`.
 pub(crate) async fn recv_by(socket: &Socket, at: Instant) -> Result<Option<Vec<u8>>, Error> {
@@ -33,6 +34,7 @@ pub(crate) fn deadline_at(deadline: Duration) -> Instant {
 }
 
 /// How a command reply ended.
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 pub(crate) enum Collected {
     /// The joined text, after the quiet period.
     Text(Vec<u8>),
@@ -46,6 +48,7 @@ pub(crate) enum Collected {
 /// error ends it with that error.
 /// `Error::Timeout` if nothing arrives by `by`, or datagrams keep arriving until `by`.
 /// `Error::Protocol` above 1 MiB.
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
 pub(crate) async fn collect(
     socket: &Socket,
     by: Instant,

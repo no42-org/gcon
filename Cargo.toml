@@ -7,9 +7,10 @@ license = "MIT"
 description = "RCON client library for retro game servers"
 
 [features]
-default = ["quake", "goldsrc"]
+default = ["quake", "goldsrc", "source"]
 quake = []
 goldsrc = []
+source = ["tokio/io-util"]
 
 [dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
@@ -27,6 +28,11 @@ required-features = ["quake"]
 name = "goldsrc_loopback"
 required-features = ["goldsrc"]
 
+# Scripted Source servers on real TCP and UDP sockets.
+[[test]]
+name = "source_loopback"
+required-features = ["source"]
+
 # A real OpenArena server.
 [[test]]
 name = "openarena"
@@ -36,3 +42,8 @@ required-features = ["quake"]
 [[test]]
 name = "hlds"
 required-features = ["goldsrc"]
+
+# A real Source server (SRCDS).
+[[test]]
+name = "srcds"
+required-features = ["source"]

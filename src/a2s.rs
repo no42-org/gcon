@@ -3,9 +3,16 @@
  * SPDX-License-Identifier: MIT
  */
 
+#[cfg(test)]
+pub(crate) mod fixtures;
+
 use crate::error::Error;
-use crate::status::Player;
+use crate::net::Socket;
+use crate::reply;
+use crate::status::{Player, Status};
 use crate::text::decode_utf8;
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// The 4 bytes a server sends to ask the client to repeat a request with them.
 pub(crate) type Challenge = [u8; 4];
@@ -65,6 +72,93 @@ pub(crate) fn parse(datagram: &[u8]) -> Result<Answer, Error> {
         _ => None,
     };
     answer.ok_or(Error::Protocol)
+}
+
+/// Runs one status query on `socket`: info, then players, each repeated once with a challenge.
+/// `reassemble` joins the family's split datagrams. Ends `wait` after the first send.
+/// Closes the socket on return.
+/// Returns the status without players, and the players answer.
+/// The players answer is `None` if it is missing at the end of `wait`.
+/// `Error::Auth` if the server answers with text, such as the ban notice.
+/// `Error::Timeout` if the info answer is missing at the end of `wait`.
+/// `Error::Protocol` for an answer that cannot be decoded, or a second, different
+/// challenge for one request.
+pub(crate) async fn status(
+    socket: Socket,
+    wait: Duration,
+    mut reassemble: impl FnMut(Vec<u8>) -> Result<Option<Vec<u8>>, Error>,
+) -> Result<(Status, Option<Vec<Player>>), Error> {
+    let by = reply::deadline_at(wait);
+    let info = ask(
+        &socket,
+        by,
+        &mut reassemble,
+        info_request,
+        |answer| match answer {
+            Answer::Info(info) => Some(info),
+            _ => None,
+        },
+    )
+    .await?
+    .ok_or(Error::Timeout)?;
+    let players = ask(
+        &socket,
+        by,
+        &mut reassemble,
+        players_request,
+        |answer| match answer {
+            Answer::Players(players) => Some(players),
+            _ => None,
+        },
+    )
+    .await?;
+    let status = Status {
+        name: Some(info.name),
+        map: Some(info.map),
+        max_players: Some(info.max_players),
+        ..Status::default()
+    };
+    Ok((status, players))
+}
+
+/// Sends `request(None)` and waits until `by` for the answer that `pick` takes.
+/// `None` if it has not arrived by then.
+/// Answers the first challenge by sending `request` with it, and skips that same
+/// challenge if it comes again. A different second challenge is `Error::Protocol`.
+/// Skips answers `pick` refuses: a late answer to the step before.
+async fn ask<T>(
+    socket: &Socket,
+    by: Instant,
+    reassemble: &mut impl FnMut(Vec<u8>) -> Result<Option<Vec<u8>>, Error>,
+    request: fn(Option<Challenge>) -> Vec<u8>,
+    pick: impl Fn(Answer) -> Option<T>,
+) -> Result<Option<T>, Error> {
+    socket.send(&request(None)).await?;
+    let mut answered = None;
+    loop {
+        let Some(datagram) = reply::recv_by(socket, by).await? else {
+            return Ok(None);
+        };
+        let Some(whole) = reassemble(datagram)? else {
+            continue;
+        };
+        match parse(&whole)? {
+            Answer::Challenge(challenge) => match answered {
+                None => {
+                    answered = Some(challenge);
+                    socket.send(&request(Some(challenge))).await?;
+                }
+                Some(earlier) if earlier == challenge => {}
+                Some(_) => return Err(Error::Protocol),
+            },
+            Answer::Print => return Err(Error::Auth),
+            answer => {
+                if let Some(picked) = pick(answer) {
+                    return Ok(Some(picked));
+                }
+            }
+        }
+    }
 }
 
 /// Reads from the front of a datagram. Every read returns `None` at the end of the data.
@@ -133,7 +227,7 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::goldsrc::fixtures::{self, BAN_NOTICE, info, old};
+    use fixtures::{info, old};
 
     const H: &[u8] = b"\xff\xff\xff\xff";
     fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -246,7 +340,8 @@ mod tests {
 
     #[test]
     fn print() {
-        assert_eq!(parse(BAN_NOTICE), Ok(Answer::Print));
+        let ban_notice = b"\xff\xff\xff\xfflYou have been banned from this server.\n\0";
+        assert_eq!(parse(ban_notice), Ok(Answer::Print));
     }
 
     #[test]

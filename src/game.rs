@@ -61,30 +61,66 @@ pub enum Game {
     /// Any other game or mod on the GoldSrc engine (HLDS).
     #[cfg(feature = "goldsrc")]
     OtherGoldSrc,
+    #[cfg(feature = "source")]
+    CounterStrikeSource,
+    #[cfg(feature = "source")]
+    DayOfDefeatSource,
+    #[cfg(feature = "source")]
+    TeamFortress2,
+    #[cfg(feature = "source")]
+    HalfLife2Deathmatch,
+    #[cfg(feature = "source")]
+    GarrysMod,
+    #[cfg(feature = "source")]
+    Left4Dead2,
+    #[cfg(feature = "source")]
+    CounterStrikeGlobalOffensive,
+    #[cfg(feature = "source")]
+    CounterStrike2,
+    /// Any other game on the Source engine (SRCDS).
+    #[cfg(feature = "source")]
+    OtherSource,
 }
 
 /// What the client needs to know about a game.
 pub(crate) struct Profile {
     pub default_port: u16,
-    /// Minimum time between two requests to the same server.
+    /// Minimum gap before a command.
     pub pacing: Duration,
+    /// Minimum gap before a status query.
+    pub status_pacing: Duration,
     pub protocol: Protocol,
+}
+
+/// The minimum gaps before a command and before a status query.
+type Pacing = (Duration, Duration);
+
+/// The same gap before a command and before a status query, in milliseconds.
+#[cfg(any(feature = "quake", feature = "goldsrc"))]
+const fn shared(ms: u64) -> Pacing {
+    (Duration::from_millis(ms), Duration::from_millis(ms))
 }
 
 /// ioquake3 drops requests above one per second per address (burst 10).
 /// Status requests share that budget with rcon, so Quake 3 games get 1 s.
 #[cfg(feature = "quake")]
-const QUAKE3_PACING: Duration = Duration::from_millis(1000);
+const QUAKE3_PACING: Pacing = shared(1000);
 #[cfg(feature = "quake")]
-const DEFAULT_PACING: Duration = Duration::from_millis(600);
+const DEFAULT_PACING: Pacing = shared(600);
 /// HLDS drops packets above 180 per minute per address. A command costs two packets
 /// and status up to four, so back-to-back status calls stay at 160.
 #[cfg(feature = "goldsrc")]
-const GOLDSRC_PACING: Duration = Duration::from_millis(1500);
+const GOLDSRC_PACING: Pacing = shared(1500);
+/// Commands share one TCP connection, and no limit on them is documented,
+/// so they get a short gap.
+/// SRCDS answers 3 A2S queries per second per address, averaged over 30 s.
+/// A status query sends up to 4, so back-to-back status calls stay under that.
+#[cfg(feature = "source")]
+const SOURCE_PACING: Pacing = (Duration::from_millis(100), Duration::from_millis(1500));
 
 impl Game {
     pub(crate) fn profile(self) -> Profile {
-        let (default_port, pacing, protocol) = match self {
+        let (default_port, (pacing, status_pacing), protocol) = match self {
             #[cfg(feature = "quake")]
             Game::Tremulous => (30720, QUAKE3_PACING, Protocol::Quake(&QUAKE3)),
             #[cfg(feature = "quake")]
@@ -121,10 +157,21 @@ impl Game {
             | Game::DayOfDefeat
             | Game::TeamFortressClassic
             | Game::OtherGoldSrc => (27015, GOLDSRC_PACING, Protocol::GoldSrc),
+            #[cfg(feature = "source")]
+            Game::CounterStrikeSource
+            | Game::DayOfDefeatSource
+            | Game::TeamFortress2
+            | Game::HalfLife2Deathmatch
+            | Game::GarrysMod
+            | Game::Left4Dead2
+            | Game::CounterStrikeGlobalOffensive
+            | Game::CounterStrike2
+            | Game::OtherSource => (27015, SOURCE_PACING, Protocol::Source),
         };
         Profile {
             default_port,
             pacing,
+            status_pacing,
             protocol,
         }
     }
@@ -143,6 +190,8 @@ mod tests {
             }
             #[cfg(feature = "goldsrc")]
             Protocol::GoldSrc => matches!(actual, Protocol::GoldSrc),
+            #[cfg(feature = "source")]
+            Protocol::Source => matches!(actual, Protocol::Source),
         }
     }
 
@@ -152,39 +201,64 @@ mod tests {
         #[cfg(feature = "quake")]
         expected.extend(
             [
-                (Game::Quake3, 27960, 1000, &QUAKE3),
-                (Game::OpenArena, 27960, 1000, &QUAKE3),
-                (Game::UrbanTerror, 27960, 1000, &QUAKE3),
-                (Game::Tremulous, 30720, 1000, &QUAKE3),
-                (Game::SmokinGuns, 27960, 1000, &QUAKE3),
-                (Game::ReturnToCastleWolfenstein, 27960, 1000, &QUAKE3),
-                (Game::EnemyTerritory, 27960, 1000, &QUAKE3),
-                (Game::JediOutcast, 28070, 1000, &JEDI),
-                (Game::JediAcademy, 29070, 1000, &JEDI),
-                (Game::EliteForce, 27960, 1000, &EARLY_QUAKE3),
-                (Game::SoldierOfFortune2, 20100, 1000, &EARLY_QUAKE3),
-                (Game::CallOfDuty, 28960, 1000, &QUAKE3),
-                (Game::CallOfDutyUnitedOffensive, 28960, 1000, &QUAKE3),
-                (Game::MedalOfHonorAlliedAssault, 12203, 1000, &MOHAA),
-                (Game::Quake2, 27910, 600, &QUAKE2),
-                (Game::QuakeWorld, 27500, 600, &QUAKEWORLD),
-                (Game::OtherIdTech3, 27960, 1000, &QUAKE3),
+                (Game::Quake3, 27960, 1000, 1000, &QUAKE3),
+                (Game::OpenArena, 27960, 1000, 1000, &QUAKE3),
+                (Game::UrbanTerror, 27960, 1000, 1000, &QUAKE3),
+                (Game::Tremulous, 30720, 1000, 1000, &QUAKE3),
+                (Game::SmokinGuns, 27960, 1000, 1000, &QUAKE3),
+                (Game::ReturnToCastleWolfenstein, 27960, 1000, 1000, &QUAKE3),
+                (Game::EnemyTerritory, 27960, 1000, 1000, &QUAKE3),
+                (Game::JediOutcast, 28070, 1000, 1000, &JEDI),
+                (Game::JediAcademy, 29070, 1000, 1000, &JEDI),
+                (Game::EliteForce, 27960, 1000, 1000, &EARLY_QUAKE3),
+                (Game::SoldierOfFortune2, 20100, 1000, 1000, &EARLY_QUAKE3),
+                (Game::CallOfDuty, 28960, 1000, 1000, &QUAKE3),
+                (Game::CallOfDutyUnitedOffensive, 28960, 1000, 1000, &QUAKE3),
+                (Game::MedalOfHonorAlliedAssault, 12203, 1000, 1000, &MOHAA),
+                (Game::Quake2, 27910, 600, 600, &QUAKE2),
+                (Game::QuakeWorld, 27500, 600, 600, &QUAKEWORLD),
+                (Game::OtherIdTech3, 27960, 1000, 1000, &QUAKE3),
             ]
-            .map(|(game, port, gap, dialect)| (game, port, gap, Protocol::Quake(dialect))),
+            .map(|(game, port, gap, status_gap, dialect)| {
+                (game, port, gap, status_gap, Protocol::Quake(dialect))
+            }),
         );
         #[cfg(feature = "goldsrc")]
         expected.extend([
-            (Game::HalfLife, 27015, 1500, Protocol::GoldSrc),
-            (Game::CounterStrike16, 27015, 1500, Protocol::GoldSrc),
-            (Game::ConditionZero, 27015, 1500, Protocol::GoldSrc),
-            (Game::DayOfDefeat, 27015, 1500, Protocol::GoldSrc),
-            (Game::TeamFortressClassic, 27015, 1500, Protocol::GoldSrc),
-            (Game::OtherGoldSrc, 27015, 1500, Protocol::GoldSrc),
+            (Game::HalfLife, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::CounterStrike16, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::ConditionZero, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::DayOfDefeat, 27015, 1500, 1500, Protocol::GoldSrc),
+            (
+                Game::TeamFortressClassic,
+                27015,
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
+            (Game::OtherGoldSrc, 27015, 1500, 1500, Protocol::GoldSrc),
         ]);
-        for (game, port, gap, protocol) in expected {
+        #[cfg(feature = "source")]
+        expected.extend(
+            [
+                Game::CounterStrikeSource,
+                Game::DayOfDefeatSource,
+                Game::TeamFortress2,
+                Game::HalfLife2Deathmatch,
+                Game::GarrysMod,
+                Game::Left4Dead2,
+                Game::CounterStrikeGlobalOffensive,
+                Game::CounterStrike2,
+                Game::OtherSource,
+            ]
+            .map(|game| (game, 27015, 100, 1500, Protocol::Source)),
+        );
+        for (game, port, gap, status_gap, protocol) in expected {
             let profile = game.profile();
             assert_eq!(profile.default_port, port, "{game:?}");
             assert_eq!(profile.pacing, Duration::from_millis(gap), "{game:?}");
+            let status_pacing = profile.status_pacing;
+            assert_eq!(status_pacing, Duration::from_millis(status_gap), "{game:?}");
             assert!(same(profile.protocol, protocol), "{game:?}");
         }
         #[cfg(feature = "quake")]

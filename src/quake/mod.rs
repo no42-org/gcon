@@ -72,13 +72,13 @@ pub(crate) fn quote(d: &Dialect, value: &str) -> Result<String, Error> {
     }
 }
 
-/// Sends one RCON command on `socket` and collects the reply. Closes the socket on return.
+/// Sends one RCON command on `socket` and collects the reply.
 /// Waits up to `deadline` after the send for the first datagram.
 /// The reply ends when no datagram arrives for `QUIET`.
 /// `Error::Timeout` if nothing arrives, or if datagrams keep arriving until `deadline`.
 /// `Error::Protocol` if any datagram has the wrong header, or the reply exceeds 1 MiB.
 pub(crate) async fn command(
-    socket: Socket,
+    socket: &Socket,
     d: &Dialect,
     request: Request,
     deadline: Duration,
@@ -87,7 +87,7 @@ pub(crate) async fn command(
         .send(&packet::command(d, &request.password, &request.command))
         .await?;
     let by = reply::deadline_at(deadline);
-    let collected = reply::collect(&socket, by, |datagram, so_far| {
+    let collected = reply::collect(socket, by, |datagram, so_far| {
         so_far.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
         Ok(None)
     })
@@ -148,7 +148,7 @@ mod tests {
                 password: b"secret".to_vec(),
                 command: b"status".to_vec(),
             };
-            command(socket, d, request, ms(deadline_ms)).await
+            command(&socket, d, request, ms(deadline_ms)).await
         });
         (task, server)
     }
