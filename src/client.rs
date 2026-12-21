@@ -1520,6 +1520,22 @@ mod source_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn source_timeout_on_a_kept_connection_drops_it() {
+        let (client, mut server) = client();
+        let (result, mut connection) = answered(&client, &mut server, "a", "a\n").await;
+        assert_eq!(result, Ok("a\n".into()));
+        // The second command goes out on the kept connection and gets no answer.
+        let (result, (command, sent)) =
+            tokio::join!(client.command("b"), packet_at(&mut connection));
+        assert_eq!(command.kind, COMMAND, "a command, not the password");
+        assert_eq!(result, Err(Error::Timeout));
+        assert_eq!(Instant::now() - sent, ms(5000));
+        // `answered` checks that the third command sends the password on a new connection.
+        let (result, _) = answered(&client, &mut server, "c", "c\n").await;
+        assert_eq!(result, Ok("c\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn source_bad_password_latches() {
         let (client, mut server) = client();
         let (result, mut connection) = tokio::join!(client.command("a"), async {

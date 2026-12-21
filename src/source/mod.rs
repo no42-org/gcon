@@ -964,6 +964,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_timeout_on_a_kept_session_is_not_kept() {
+        let (network, mut server) = fake();
+        let (kept, mut connection) = first_exchange(&network, &mut server).await;
+        let task = run_on(&network, Some(kept), 5000);
+        // The server reads the second command and never answers it.
+        command_id(&mut connection).await;
+        let (reply, session) = task.await.unwrap();
+        assert_eq!(reply, Err(Error::Timeout));
+        assert!(session.into_kept().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn open_replaces_a_closed_session() {
         let (network, mut server) = fake();
         let (kept, connection) = first_exchange(&network, &mut server).await;

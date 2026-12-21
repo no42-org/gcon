@@ -192,6 +192,34 @@ async fn source_reconnects_over_tcp() {
 }
 
 #[tokio::test]
+async fn source_reset_after_the_reply_returns_it_and_reconnects() {
+    let (listener, address) = listen().await;
+    let server = tokio::spawn(async move {
+        let mut connection = Connection::accept(&listener).await;
+        connection.accept_password().await;
+        let c = connection.command("changelevel de_dust2").await;
+        connection
+            .send(&encode(c, RESPONSE, b"changing level\n"))
+            .await;
+        // A close with the marker unread sends a reset, not a clean close.
+        // `peek` waits for the marker without reading it.
+        bounded("send the marker", connection.stream.peek(&mut [0u8; 1]))
+            .await
+            .unwrap();
+        drop(connection);
+        // The client opens a new connection and sends the password again.
+        let mut connection = Connection::accept(&listener).await;
+        connection.accept_password().await;
+        connection.serve("echo two", b"two\n").await;
+    });
+    let client = client(&address);
+    let text = client.command("changelevel de_dust2").await;
+    assert_eq!(text.as_deref(), Ok("changing level\n"));
+    assert_eq!(client.command("echo two").await.as_deref(), Ok("two\n"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn source_refused_port_is_a_timeout() {
     // A port that was free a moment ago, so nobody listens on it.
     let (listener, address) = listen().await;
