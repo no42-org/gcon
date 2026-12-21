@@ -413,6 +413,37 @@ async fn a_command_at_its_deadline_is_not_sent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_command_the_task_reaches_at_its_deadline_is_not_sent() {
+    // On a multi-thread runtime the task can reach a command at its deadline before
+    // the caller's own timeout has dropped the answer channel. The test drives the
+    // task by hand to keep that channel open.
+    let (session, mut server) = session("test");
+    let mut task = session.task.lock().unwrap().take().unwrap();
+    let (_, socket) = tokio::join!(task.log_in(), accept_login(&mut server));
+    let (done, mut answer) = oneshot::channel();
+    let late = Command {
+        text: b"kick 3".to_vec(),
+        by: Instant::now(),
+        done,
+    };
+    task.serve(Job::Command(late)).await;
+    assert!(server.try_request().is_none(), "kick 3 is never sent");
+    assert!(answer.try_recv().is_err(), "the job is dropped unanswered");
+    // The session is still up and the number was not used.
+    let (done, answer) = oneshot::channel();
+    let next = Command {
+        text: b"players".to_vec(),
+        by: Instant::now() + secs(5),
+        done,
+    };
+    tokio::join!(task.serve(Job::Command(next)), async {
+        assert_eq!(server.request().await.bytes, COMMAND_PLAYERS_0);
+        assert!(socket.reply(&REPLY_OK_0));
+    });
+    assert_eq!(answer.await.unwrap(), text("OK"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_name_lookup_is_bounded() {
     let (session, mut server) = session("test");
     server.set_open_delay(secs(30));
@@ -1099,18 +1130,70 @@ async fn a_command_no_login_can_serve_does_not_hold_the_task() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_on_an_idle_session_is_followed_by_a_login() {
+    let (session, mut server, socket) = up().await;
+    let start = Instant::now();
+    // The acknowledgement of this message is the send that fails.
+    server.fail_next_send();
+    assert!(socket.reply(&message(0, "hello")));
+    let again = accept_login(&mut server).await;
+    assert_eq!(again.at, start, "the next login starts at once");
+    assert!(!socket.reply(&REPLY_OK_0), "the old socket is closed");
+    players(&session, &mut server, &again, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_of_a_command_is_an_io_error_and_ends_the_session() {
+    let (session, mut server, _socket) = up().await;
+    let start = Instant::now();
+    server.fail_next_send();
+    let call = run(&session, "players", secs(5));
+    let denied = Err(Error::Io(std::io::ErrorKind::PermissionDenied));
+    assert_eq!(call.await.unwrap(), denied);
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    let again = accept_login(&mut server).await;
+    assert_eq!(again.at, start);
+    players(&session, &mut server, &again, 0).await;
+}
+
+/// A current-thread runtime with a paused clock.
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_command_after_its_runtime_shut_down_is_a_timeout_at_its_deadline() {
+    let (session, mut server) = session("test");
+    let first = runtime();
+    first.block_on(async {
+        drop(session.link());
+        accept_login(&mut server).await;
+    });
+    // The task lived on this runtime and goes with it.
+    drop(first);
+    runtime().block_on(async {
+        let start = Instant::now();
+        let mut link = session.link();
+        assert_eq!(link.ready().await, Ok(()));
+        let request = Request::command_only("players");
+        assert_eq!(link.command(request, secs(5)).await, Err(Error::Timeout));
+        assert_eq!(start.elapsed(), secs(5));
+        assert!(server.try_request().is_none(), "nothing is left to send");
+    });
+}
+
 #[test]
 fn a_start_outside_a_runtime_does_not_break_later_starts() {
     let (session, mut server) = session("test");
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.link()));
     assert!(first.is_err(), "spawn needs a runtime");
     // A poisoned lock would make the next start panic. A lost task would send no login.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
+    runtime().block_on(async {
         drop(session.link());
         assert_eq!(server.request().await.bytes, LOGIN_TEST);
     });

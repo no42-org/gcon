@@ -25,11 +25,13 @@ pub(crate) fn fake() -> (Network, FakeServer) {
     let refusing = Arc::new(AtomicBool::new(false));
     let open_delay = Arc::new(std::sync::Mutex::new(Duration::ZERO));
     let failing_open = Arc::new(AtomicBool::new(false));
+    let failing_send = Arc::new(AtomicBool::new(false));
     (
         Network::Fake(FakeNetwork {
             to_server,
             open_delay: open_delay.clone(),
             failing_open: failing_open.clone(),
+            failing_send: failing_send.clone(),
             #[cfg(feature = "source")]
             connections: connections_out,
             #[cfg(feature = "source")]
@@ -41,6 +43,8 @@ pub(crate) fn fake() -> (Network, FakeServer) {
             open_delay,
             #[cfg(feature = "battleye")]
             failing_open,
+            #[cfg(feature = "battleye")]
+            failing_send,
             #[cfg(feature = "source")]
             connections,
             #[cfg(feature = "source")]
@@ -56,6 +60,8 @@ pub(crate) struct FakeNetwork {
     open_delay: Arc<std::sync::Mutex<Duration>>,
     /// Whether the next `open` fails like a socket the operating system refuses.
     failing_open: Arc<AtomicBool>,
+    /// Whether the next `send` on any socket fails like one the operating system refuses.
+    failing_send: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedSender<Connection>,
     #[cfg(feature = "source")]
@@ -74,6 +80,7 @@ impl FakeNetwork {
             host: host.to_string(),
             port,
             to_server: self.to_server.clone(),
+            failing_send: self.failing_send.clone(),
             back,
             inbox: Mutex::new(inbox),
         })
@@ -106,12 +113,16 @@ pub(crate) struct FakeSocket {
     host: String,
     port: u16,
     to_server: mpsc::UnboundedSender<Request>,
+    failing_send: Arc<AtomicBool>,
     back: mpsc::UnboundedSender<Vec<u8>>,
     inbox: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
 }
 
 impl FakeSocket {
     pub(super) fn send(&self, datagram: &[u8]) -> Result<(), Error> {
+        if self.failing_send.swap(false, Ordering::SeqCst) {
+            return Err(Error::Io(std::io::ErrorKind::PermissionDenied));
+        }
         let request = Request {
             bytes: datagram.to_vec(),
             at: Instant::now(),
@@ -144,6 +155,9 @@ pub(crate) struct FakeServer {
     /// Only the BattlEye tests make an open fail.
     #[cfg(feature = "battleye")]
     failing_open: Arc<AtomicBool>,
+    /// Only the BattlEye session tests make a send fail.
+    #[cfg(feature = "battleye")]
+    failing_send: Arc<AtomicBool>,
     #[cfg(feature = "source")]
     connections: mpsc::UnboundedReceiver<Connection>,
     #[cfg(feature = "source")]
@@ -162,6 +176,13 @@ impl FakeServer {
     #[cfg(feature = "battleye")]
     pub(crate) fn fail_next_open(&self) {
         self.failing_open.store(true, Ordering::SeqCst);
+    }
+
+    /// Makes the next `send` on any socket of the client network fail with
+    /// `Error::Io(PermissionDenied)`, without a datagram. Later sends work again.
+    #[cfg(feature = "battleye")]
+    pub(crate) fn fail_next_send(&self) {
+        self.failing_send.store(true, Ordering::SeqCst);
     }
 
     /// Waits for the next datagram any client socket sends.
