@@ -57,8 +57,8 @@ Without a port, **`Client::new`** uses the game's default port.
 | Counter-Strike: Global Offensive | `Game::CounterStrikeGlobalOffensive` | spec-checked |
 | Counter-Strike 2 | `Game::CounterStrike2` | spec-checked |
 | Other Source games | `Game::OtherSource` | spec-checked |
-| Arma 2 | `Game::Arma2` | spec-checked |
-| Arma 3 | `Game::Arma3` | spec-checked |
+| Arma 2 | `Game::Arma2` | verified |
+| Arma 3 | `Game::Arma3` | verified |
 | DayZ | `Game::DayZ` | spec-checked |
 | Jedi Outcast | `Game::JediOutcast` | untested |
 | Urban Terror | `Game::UrbanTerror` | untested |
@@ -73,7 +73,7 @@ Without a port, **`Client::new`** uses the game's default port.
 
 States:
 
-- **verified**: `make integration` passes against a real server.
+- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena and `make battleye` for Arma 2 and Arma 3.
 - **source-checked**: the packet format and reply strings were read in engine source. No server was run.
   The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
   For GoldSrc this covers RCON only.
@@ -84,7 +84,10 @@ States:
 - **untested**: the values are assumed.
 
 `docs/quake-dialects.md`, `docs/goldsrc.md`, `docs/source.md` and `docs/battleye.md` list every value and where it came from.
-The verified server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
+The verified OpenArena server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
+The verified Arma 3 server is the Linux build 2.22.154089 with BattlEye 1.221.
+The verified Arma 2 server is Operation Arrowhead 1.64.144629 with BattlEye 1.219, run under Wine.
+Both ran without a mission and without players, and `docs/battleye.md` lists what that leaves open.
 
 ## What to know
 
@@ -193,7 +196,7 @@ A keep-alive goes out 30 seconds after the last command packet.
 A command that gets no complete answer is not sent again, and the session is set up anew.
 The password is 1 to 32 bytes.
 Arma 3 and DayZ have no default port.
-Give the `RConPort` of the server, as in `192.168.1.20:2306`, or every call is `Error::Invalid`.
+Give the `RConPort` of the server, as in `192.168.1.20:2310`, or every call is `Error::Invalid`.
 A call waits up to the client's timeout for the login, and then the command's own timeout counts from its send.
 The server shows each login in its console and to every other RCon client.
 
@@ -207,7 +210,7 @@ use gcon::{Client, Event, Game};
 # #[cfg(feature = "battleye")]
 #[tokio::main]
 async fn main() {
-    let client = Client::new(Game::Arma3, "127.0.0.1:2306", "secret");
+    let client = Client::new(Game::Arma3, "127.0.0.1:2310", "secret");
     let mut events = client.events();
     while let Some(event) = events.next().await {
         match event {
@@ -278,7 +281,7 @@ Set `GCON_BATTLEYE_GAME` to `Arma2`, `Arma3` or `DayZ`.
 Without it the test uses `Arma3`:
 
 ```sh
-GCON_BATTLEYE_ADDRESS=192.168.1.20:2306 GCON_BATTLEYE_PASSWORD=secret GCON_BATTLEYE_GAME=DayZ make battleye
+GCON_BATTLEYE_ADDRESS=192.168.1.20:2310 GCON_BATTLEYE_PASSWORD=secret GCON_BATTLEYE_GAME=DayZ make battleye
 ```
 
 The test runs on one client and sends one `say -1 gcon test`, which every player sees.

@@ -10,7 +10,7 @@
 //! It defaults to `Arma3`.
 //!
 //! Arma 3 and DayZ have no default port, so the address needs the `RConPort`
-//! from `BEServer_x64.cfg`, as in `192.168.1.20:2306`.
+//! from `BEServer_x64.cfg`, as in `192.168.1.20:2310`.
 //!
 //! There is no wrong-password test, because a lockout on a real server is not ruled out.
 
