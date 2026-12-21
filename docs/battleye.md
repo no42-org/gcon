@@ -103,7 +103,7 @@ Open the session:
 - Once started, the task keeps a session up until the last client and the last event stream are dropped.
   It logs in at once and logs in again whenever the session is lost.
 - The task runs on the Tokio runtime of its first use.
-  If that runtime shuts down while a client or an event stream lives on, commands return `Error::Timeout` after the full timeout and `Events::next` never returns.
+  If that runtime shuts down while a client or an event stream lives on, commands return `Error::Timeout` at once and `Events::next` never returns.
 - Each login attempt opens a new socket, which resolves the host name again and usually gets a new local port, so late datagrams of the old session are dropped.
   The server has to answer it anew.
   The attempt sends the login packet and waits for the answer, 2 s in all.

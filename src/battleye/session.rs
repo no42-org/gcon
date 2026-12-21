@@ -45,8 +45,8 @@ const EVENT_BUFFER: usize = 1024;
 /// It starts with the first `link` or the first `Events::next`, logs in at once and
 /// again after every loss, and ends when the session and every `Events` are dropped.
 /// It runs on the Tokio runtime of that first use. If that runtime shuts down while
-/// handles live on, commands return `Error::Timeout` after the full timeout and
-/// `Events::next` never returns.
+/// handles live on, commands return `Error::Timeout` at once and `Events::next`
+/// never returns.
 pub(crate) struct Session {
     jobs: mpsc::UnboundedSender<Job>,
     /// The task, until the first use starts it.
@@ -137,14 +137,15 @@ impl Link {
         // The task holds the receiver as long as this link exists.
         let _ = self.jobs.send(Job::Ready(done));
         // The task drops the job only once this wait is gone, or when the task itself
-        // is gone. Then the command finds no task and times out.
+        // is gone. Then the command finds no task and fails.
         answer.await.unwrap_or(Ok(()))
     }
 
     /// Runs one command, waiting for the task's next login when no session is up.
     /// `deadline` counts from this call and covers that wait.
     /// `Reply::BadPassword` once the server has refused the password, then without sending.
-    /// `Error::Timeout` when the login or the command gets no complete answer in time.
+    /// `Error::Timeout` when the login or the command gets no complete answer in time,
+    /// and at once when the task is gone with its runtime.
     /// `Error::Io`, without sending, when the login attempt it waits for fails because
     /// the local system refused a socket operation.
     /// The command is sent at most once. It is never sent once this call has been dropped,
@@ -163,15 +164,13 @@ impl Link {
             by,
             done,
         }));
-        let answer = async {
-            match answer.await {
-                Ok(answer) => answer,
-                // The task dropped the job because no session can come up in time.
-                // The call still ends at its deadline, like every other timeout.
-                Err(_) => pending().await,
-            }
-        };
-        timeout_at(by, answer).await.unwrap_or(Err(Error::Timeout))
+        match timeout_at(by, answer).await {
+            Ok(Ok(answer)) => answer,
+            // The deadline passed, or the job was dropped unanswered. The task drops
+            // the job of a live caller only at that caller's deadline. Otherwise the
+            // task is gone with its runtime, and nothing can answer.
+            Ok(Err(_)) | Err(_) => Err(Error::Timeout),
+        }
     }
 }
 

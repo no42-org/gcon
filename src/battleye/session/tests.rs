@@ -1237,7 +1237,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn a_command_after_its_runtime_shut_down_is_a_timeout_at_its_deadline() {
+fn a_command_after_its_runtime_shut_down_is_a_timeout_at_once() {
     let (session, mut server) = session("test");
     let first = runtime();
     first.block_on(async {
@@ -1252,7 +1252,7 @@ fn a_command_after_its_runtime_shut_down_is_a_timeout_at_its_deadline() {
         assert_eq!(link.ready().await, Ok(()));
         let request = Request::command_only("players");
         assert_eq!(link.command(request, secs(5)).await, Err(Error::Timeout));
-        assert_eq!(start.elapsed(), secs(5));
+        assert_eq!(start.elapsed(), Duration::ZERO, "nothing can answer");
         assert!(server.try_request().is_none(), "nothing is left to send");
     });
 }

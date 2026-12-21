@@ -28,7 +28,7 @@ const STATUS_DEADLINE: Duration = Duration::from_secs(2);
 ///
 /// For a BattlEye game all clones share one session, kept by a task on the Tokio runtime
 /// of its first use. If that runtime shuts down while a clone or an event stream lives on,
-/// commands return `Error::Timeout` after the full timeout and `Events::next` never returns.
+/// commands return `Error::Timeout` at once and `Events::next` never returns.
 ///
 /// All calls on a client and its clones run one at a time, in call order.
 /// Each waits a minimum gap after the previous send to the server:
