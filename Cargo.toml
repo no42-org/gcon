@@ -10,10 +10,10 @@ description = "RCON client library for retro game servers"
 default = ["quake", "goldsrc", "source"]
 quake = []
 goldsrc = []
-source = []
+source = ["tokio/io-util"]
 
 [dependencies]
-tokio = { version = "1", features = ["net", "time", "sync", "rt", "io-util"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
