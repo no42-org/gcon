@@ -307,9 +307,6 @@ mod stream_tests {
         assert!(stream.is_idle());
         connection.send(b"x");
         assert!(!stream.is_idle());
-        // The unread bytes stay readable.
-        assert_eq!(stream.recv().await.unwrap(), Some(b"x".to_vec()));
-        assert!(stream.is_idle());
         connection.close();
         assert!(!stream.is_idle());
     }

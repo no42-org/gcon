@@ -10,8 +10,6 @@
 
 use super::Network;
 use crate::Error;
-#[cfg(feature = "source")]
-use std::collections::VecDeque;
 use std::sync::Arc;
 #[cfg(feature = "source")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,11 +90,7 @@ impl FakeNetwork {
             back,
             from_client,
         });
-        Ok(FakeStream {
-            to_server,
-            inbox,
-            unread: VecDeque::new(),
-        })
+        Ok(FakeStream { to_server, inbox })
     }
 }
 
@@ -190,8 +184,6 @@ impl Request {
 pub(crate) struct FakeStream {
     to_server: mpsc::UnboundedSender<Received>,
     inbox: mpsc::UnboundedReceiver<Vec<u8>>,
-    /// Reads that `is_idle` took off the inbox. `recv` hands them out first.
-    unread: VecDeque<Vec<u8>>,
 }
 
 #[cfg(feature = "source")]
@@ -207,24 +199,12 @@ impl FakeStream {
 
     /// Waits forever while the server is open and silent. The caller applies timeouts.
     pub(super) async fn recv(&mut self) -> Option<Vec<u8>> {
-        match self.unread.pop_front() {
-            Some(bytes) => Some(bytes),
-            None => self.inbox.recv().await,
-        }
+        self.inbox.recv().await
     }
 
+    /// Like the TCP stream, drops a read that has arrived.
     pub(super) fn is_idle(&mut self) -> bool {
-        if !self.unread.is_empty() {
-            return false;
-        }
-        match self.inbox.try_recv() {
-            Err(mpsc::error::TryRecvError::Empty) => true,
-            Ok(bytes) => {
-                self.unread.push_back(bytes);
-                false
-            }
-            Err(mpsc::error::TryRecvError::Disconnected) => false,
-        }
+        matches!(self.inbox.try_recv(), Err(mpsc::error::TryRecvError::Empty))
     }
 }
 
