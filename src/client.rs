@@ -348,7 +348,7 @@ impl Client {
             .server
             .target
             .as_ref()
-            .map_err(|why| Error::Invalid(why))?;
+            .map_err(|&why| Error::Invalid(why))?;
         Ok(Target {
             network: &self.network,
             host,
