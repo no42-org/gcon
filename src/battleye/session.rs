@@ -25,8 +25,10 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
-/// One login attempt: name lookup, login packet and answer.
+/// One login attempt: name lookup, login packets and answer.
 const LOGIN_WAIT: Duration = Duration::from_secs(2);
+/// The wait for the answer to one login packet before the attempt sends it again.
+const LOGIN_RESEND: Duration = Duration::from_secs(1);
 /// The gap between the starts of two login attempts while no session is up.
 const LOGIN_RETRY: Duration = Duration::from_secs(5);
 /// Silence after the last command packet before a keep-alive.
@@ -400,6 +402,8 @@ impl Task {
     }
 
     /// One login attempt on a new socket, `LOGIN_WAIT` in all, name lookup included.
+    /// The login packet goes out again every `LOGIN_RESEND` without an answer, so one
+    /// lost datagram does not cost the attempt.
     /// A refusal closes the event streams. Any other failure makes the next attempt
     /// due `LOGIN_RETRY` after the start of this one, and an `Error::Io` is kept for
     /// the jobs until then.
@@ -409,16 +413,19 @@ impl Task {
         let attempt = async {
             let socket = self.network.open(&self.host, self.port).await?;
             let mut connection = Connection::new(socket, self.lines.clone());
-            connection
-                .socket
-                .send(&packet::login(&self.password))
-                .await?;
-            while let Some(packet) = connection.read(at).await? {
-                if let Packet::Login(accepted) = packet {
-                    return Ok(accepted.then_some(connection));
+            let login = packet::login(&self.password);
+            loop {
+                connection.socket.send(&login).await?;
+                let resend_at = Instant::now() + LOGIN_RESEND;
+                while let Some(packet) = connection.read(resend_at).await? {
+                    if let Packet::Login(accepted) = packet {
+                        return Ok(accepted.then_some(connection));
+                    }
+                }
+                if resend_at >= at {
+                    return Err(Error::Timeout);
                 }
             }
-            Err(Error::Timeout)
         };
         self.state = match timeout_at(at, attempt).await {
             Ok(Ok(Some(connection))) => State::In(Box::new(connection)),

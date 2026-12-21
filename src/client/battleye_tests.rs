@@ -229,7 +229,7 @@ async fn a_command_dropped_during_the_login_is_never_sent() {
     let call = run(&client, "a");
     let login = server.request().await;
     assert_eq!(login.bytes, LOGIN_TEST);
-    sleep(secs(1)).await;
+    sleep(ms(500)).await;
     call.abort();
     assert!(call.await.unwrap_err().is_cancelled());
     assert!(login.reply(&LOGIN_ACCEPTED));
@@ -271,11 +271,11 @@ async fn the_deadline_counts_from_the_command_packet() {
     let start = Instant::now();
     let call = run(&client, "a");
     let login = server.request().await;
-    sleep(ms(1500)).await;
+    sleep(ms(500)).await;
     assert!(login.reply(&LOGIN_ACCEPTED));
     let sent = server.request().await;
     assert_eq!(sent.bytes, packet::command(0, b"a"));
-    assert_eq!(sent.at - start, ms(1500));
+    assert_eq!(sent.at - start, ms(500));
     assert_eq!(call.await.unwrap(), Err(Error::Timeout));
     assert_eq!(sent.at.elapsed(), secs(5));
 }

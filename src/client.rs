@@ -107,9 +107,10 @@ impl Client {
     /// For commands and status it also bounds opening the socket or the Source connection,
     /// which resolves the host name.
     /// For a BattlEye game it bounds the wait for a login in the same way, before the send.
-    /// Login attempts start 5 seconds apart, the same as the default timeout, so a call
-    /// whose first login attempt gets no answer cannot use the next one and returns
-    /// `Error::Timeout`. The next call finds the session up if the second attempt worked.
+    /// A login attempt sends its packet twice, a second apart. Attempts start 5 seconds
+    /// apart, the same as the default timeout, so a call whose first login attempt gets
+    /// no answer to either packet cannot use the next one and returns `Error::Timeout`.
+    /// The next call finds the session up if the second attempt worked.
     /// Call it before cloning: clones made earlier keep their timeout.
     pub fn with_timeout(self, timeout: Duration) -> Client {
         Client { timeout, ..self }

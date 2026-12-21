@@ -106,12 +106,14 @@ Open the session:
   If that runtime shuts down while a client or an event stream lives on, commands return `Error::Timeout` after the full timeout and `Events::next` never returns.
 - Each login attempt opens a new socket, which resolves the host name again and usually gets a new local port, so late datagrams of the old session are dropped.
   The server has to answer it anew.
-  The attempt sends one login packet and waits for the answer, 2 s in all.
+  The attempt sends the login packet and waits for the answer, 2 s in all.
   The 2 s include the name lookup.
+  Without an answer after 1 s it sends the packet once more, so one lost datagram costs a second and not the call.
+  A server that answers later than 1 s gets the packet twice, and its second answer is dropped.
 - While no session is up, attempts start 5 s apart.
   After a lost session one attempt follows at once.
   A command never starts an extra attempt.
-  Attempts start 5 s apart, the same as the default timeout, so a call whose first login attempt gets no answer cannot use the next one and returns `Error::Timeout`.
+  Attempts start 5 s apart, the same as the default timeout, so a call whose first login attempt gets no answer to either packet cannot use the next one and returns `Error::Timeout`.
   The next call finds the session up if the second attempt worked.
 - An attempt that fails because the local system refuses a socket operation gives `Error::Io` at once to every call that waits for a login, and the call sends nothing.
   This lasts until the next attempt, 5 s later, gets past the local system.

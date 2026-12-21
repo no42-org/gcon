@@ -76,6 +76,16 @@ async fn quiet(events: &mut Events) -> bool {
     timeout(secs(1), events.next()).await.is_err()
 }
 
+/// Takes the second login packet of the attempt that sent `first`. An attempt
+/// without an answer sends it a second after the first.
+async fn login_again(server: &mut FakeServer, first: &fake::Request) {
+    let again = server.request().await;
+    assert_eq!(
+        (again.bytes.as_slice(), again.at - first.at),
+        (&LOGIN_TEST[..], secs(1))
+    );
+}
+
 // Login and commands.
 
 #[tokio::test(start_paused = true)]
@@ -84,8 +94,9 @@ async fn ready_waits_for_the_scheduled_attempt() {
     let mut link = session.link();
     let first = server.request().await;
     assert_eq!(first.bytes, LOGIN_TEST);
+    login_again(&mut server, &first).await;
     // The first attempt fails at 2 s. The next one is due at 5 s.
-    sleep(secs(3)).await;
+    sleep(secs(2)).await;
     let ready = async {
         assert_eq!(link.ready().await, Ok(()));
         Instant::now()
@@ -116,8 +127,10 @@ async fn ready_returns_once_the_password_is_refused() {
 async fn a_dropped_wait_leaves_nothing_behind() {
     let (session, mut server) = session("test");
     let mut link = session.link();
-    assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    let first = server.request().await;
+    assert_eq!(first.bytes, LOGIN_TEST);
     assert!(timeout(secs(1), link.ready()).await.is_err());
+    login_again(&mut server, &first).await;
     drop(link);
     drop(session);
     // A task still serving the wait would log in again at 5 s.
@@ -338,7 +351,9 @@ async fn a_silent_login_is_a_timeout_and_the_command_stays_unsent() {
     let (session, mut server) = session("test");
     let start = Instant::now();
     let call = run(&session, "players", secs(4));
-    assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    let first = server.request().await;
+    assert_eq!(first.bytes, LOGIN_TEST);
+    login_again(&mut server, &first).await;
     assert_eq!(call.await.unwrap(), Err(Error::Timeout));
     assert_eq!(start.elapsed(), secs(4));
     assert!(server.try_request().is_none(), "no command packet");
@@ -365,6 +380,7 @@ async fn a_command_does_not_start_an_extra_login() {
         (&LOGIN_TEST[..], Duration::ZERO)
     );
     assert_eq!(a.await.unwrap(), Err(Error::Timeout));
+    login_again(&mut server, &first).await;
 
     sleep_until(start + secs(3)).await;
     let b = run(&session, "players", secs(5));
@@ -465,6 +481,7 @@ async fn a_slow_login_answer_still_counts() {
         let start = Instant::now();
         let call = run(&session, "players", secs(5));
         let socket = server.request().await;
+        login_again(&mut server, &socket).await;
         sleep_until(start + ms(1900)).await;
         assert!(socket.reply(&LOGIN_ACCEPTED));
         let command = server.request().await;
@@ -479,6 +496,7 @@ async fn a_slow_login_answer_still_counts() {
         let start = Instant::now();
         let call = run(&session, "players", secs(5));
         let socket = server.request().await;
+        login_again(&mut server, &socket).await;
         sleep_until(start + ms(1900)).await;
         assert!(socket.reply(&LOGIN_ACCEPTED));
         server.request().await;
@@ -499,6 +517,28 @@ async fn a_slow_login_answer_still_counts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lost_login_packet_costs_a_second() {
+    let (session, mut server) = session("test");
+    let start = Instant::now();
+    let call = run(&session, "players", secs(5));
+    let lost = server.request().await;
+    assert_eq!(lost.bytes, LOGIN_TEST);
+    let again = server.request().await;
+    assert_eq!(
+        (again.bytes.as_slice(), again.at - start),
+        (&LOGIN_TEST[..], secs(1))
+    );
+    assert!(again.reply(&LOGIN_ACCEPTED));
+    let command = server.request().await;
+    assert_eq!(
+        (command.bytes.as_slice(), command.at - start),
+        (&COMMAND_PLAYERS_0[..], secs(1))
+    );
+    again.reply(&REPLY_OK_0);
+    assert_eq!(call.await.unwrap(), text("OK"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn login_attempts_repeat_five_seconds_apart() {
     let (session, mut server) = session("test");
     let start = Instant::now();
@@ -510,6 +550,7 @@ async fn login_attempts_repeat_five_seconds_apart() {
             (login.bytes.as_slice(), login.at - start),
             (&LOGIN_TEST[..], secs(5 * n))
         );
+        login_again(&mut server, &login).await;
         logins.push(login);
     }
     for old in &logins[..2] {
@@ -525,9 +566,9 @@ async fn a_command_during_a_login_attempt_uses_that_session() {
     let start = Instant::now();
     let socket = server.request().await;
     assert_eq!(socket.bytes, LOGIN_TEST);
-    sleep_until(start + secs(1)).await;
+    sleep_until(start + ms(300)).await;
     let call = run(&session, "players", secs(5));
-    sleep_until(start + ms(1500)).await;
+    sleep_until(start + ms(800)).await;
     assert!(socket.reply(&LOGIN_ACCEPTED));
     let command = server.request().await;
     assert_eq!(command.bytes, COMMAND_PLAYERS_0, "one login packet in all");
@@ -616,6 +657,7 @@ async fn the_task_logs_in_again_without_a_command() {
             (sent.bytes.as_slice(), sent.at - start),
             (&LOGIN_TEST[..], secs(at))
         );
+        login_again(&mut server, &sent).await;
     }
 }
 
@@ -1047,9 +1089,12 @@ async fn a_link_keeps_the_task_for_its_command() {
 async fn a_cancelled_command_does_not_hold_the_task() {
     let (session, mut server) = session("test");
     let call = run(&session, "players", Duration::MAX);
-    assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    let first = server.request().await;
+    assert_eq!(first.bytes, LOGIN_TEST);
     call.abort();
     drop(session);
+    // The running attempt goes on to its end.
+    login_again(&mut server, &first).await;
     sleep(HOUR).await;
     assert!(
         server.try_request().is_none(),
@@ -1081,9 +1126,11 @@ async fn a_command_cancelled_during_a_login_is_not_sent() {
     let call = run(&session, "kick 3", Duration::MAX);
     let socket = server.request().await;
     assert_eq!(socket.bytes, LOGIN_TEST);
-    sleep_until(start + secs(1)).await;
+    sleep_until(start + ms(500)).await;
     call.abort();
     drop(session);
+    // The running attempt goes on to its end.
+    login_again(&mut server, &socket).await;
     sleep_until(start + ms(1500)).await;
     assert!(socket.reply(&LOGIN_ACCEPTED));
     sleep(ms(1)).await;
@@ -1097,7 +1144,9 @@ async fn a_command_cancelled_while_waiting_for_a_login_sends_no_login() {
     let (session, mut server) = session("test");
     let start = Instant::now();
     drop(session.link());
-    assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    let first = server.request().await;
+    assert_eq!(first.bytes, LOGIN_TEST);
+    login_again(&mut server, &first).await;
     sleep_until(start + secs(3)).await;
     // The next attempt is at 5 s, before this deadline.
     let call = run(&session, "kick 3", Duration::MAX);
@@ -1116,7 +1165,9 @@ async fn a_command_no_login_can_serve_does_not_hold_the_task() {
     let (session, mut server) = session("test");
     let start = Instant::now();
     drop(session.link());
-    assert_eq!(server.request().await.bytes, LOGIN_TEST);
+    let first = server.request().await;
+    assert_eq!(first.bytes, LOGIN_TEST);
+    login_again(&mut server, &first).await;
     sleep_until(start + secs(3)).await;
     // The next attempt is at 5 s, after this deadline.
     let call = run(&session, "players", secs(1));
