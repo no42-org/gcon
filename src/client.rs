@@ -6,7 +6,7 @@
 //! The public client: ordering, pacing, deadlines and the password latch.
 
 use crate::net::Network;
-use crate::protocol::{Kept, Link, Protocol, Reply};
+use crate::protocol::{Kept, Link, Protocol, Reply, StatusSource, Target};
 use crate::{Error, Game, Status};
 use std::fmt;
 use std::future::Future;
@@ -57,8 +57,8 @@ struct Server {
     game: Game,
     /// As given, for `Debug`.
     address: String,
-    /// `None` if `address` is malformed.
-    target: Option<(String, u16)>,
+    /// The host and port, or why `address` cannot be used.
+    target: Result<(String, u16), &'static str>,
     password: String,
 }
 
@@ -158,15 +158,15 @@ impl Client {
     /// Dropping the future before the command is sent leaves the queue and sends nothing.
     /// Once sent, the exchange runs to its end even if the future is dropped.
     pub async fn command(&self, command: &str) -> Result<String, Error> {
-        let (host, port) = self.target()?;
+        let target = self.target()?;
         let protocol = self.protocol();
-        let request = protocol.request(&self.server.password, command)?;
+        let request = protocol.request(&target, command)?;
         self.check_latch()?;
 
         let pacing = self.server.game.profile().pacing;
         let deadline = self.timeout;
         let latched = self.latched.clone();
-        let open = |kept: &mut Option<Kept>| protocol.open(&self.network, host, port, kept.take());
+        let open = |kept: &mut Option<Kept>| protocol.open(&target, kept.take());
         let exchange = move |mut link: Link| async move {
             let result = match link.command(request, deadline).await {
                 Ok(Reply::Text(text)) => Ok(text),
@@ -244,15 +244,15 @@ impl Client {
     /// Attempts wait the status gap, which may differ from the command gap.
     /// Only `Timeout` is retried.
     async fn query_status(&self) -> Result<Status, Error> {
-        let (host, port) = self.target()?;
-        let protocol = self.protocol();
+        let target = self.target()?;
+        let StatusSource::Query(query) = self.protocol().status_source();
         let pacing = self.server.game.profile().status_pacing;
-        let wait = protocol.status_wait();
+        let wait = query.wait();
         let mut first_send = None;
         loop {
             // A status query has its own socket and leaves the kept connection alone.
-            let open = |_: &mut Option<Kept>| self.network.open(host, port);
-            let exchange = |socket| async move { (protocol.status(socket, wait).await, None) };
+            let open = |_: &mut Option<Kept>| target.network.open(target.host, target.port);
+            let exchange = |socket| async move { (query.run(socket, wait).await, None) };
             let Sent { at, result } = self.send_in_turn(pacing, || Ok(()), open, exchange).await?;
             let first_send = *first_send.get_or_insert(at);
             let next_ends = at + pacing + wait;
@@ -282,12 +282,19 @@ impl Client {
         self.server.game.profile().protocol
     }
 
-    /// The host and port to send to, or `Invalid` for a malformed address.
-    fn target(&self) -> Result<(&str, u16), Error> {
-        match &self.server.target {
-            Some((host, port)) => Ok((host, *port)),
-            None => Err(Error::Invalid("malformed address")),
-        }
+    /// The server to send to, or `Invalid` for an address that cannot be used.
+    fn target(&self) -> Result<Target<'_>, Error> {
+        let (host, port) = self
+            .server
+            .target
+            .as_ref()
+            .map_err(|why| Error::Invalid(why))?;
+        Ok(Target {
+            network: &self.network,
+            host,
+            port: *port,
+            password: &self.server.password,
+        })
     }
 
     fn check_latch(&self) -> Result<(), Error> {
@@ -387,10 +394,22 @@ impl fmt::Debug for Client {
 }
 
 /// Splits `host`, `host:port`, `[ipv6]`, `[ipv6]:port` or a bare IPv6 address.
+/// An address without a port gets `default_port`.
+/// The error text says why the address cannot be used: it is malformed, or it has
+/// no port and the game has no default port.
+fn parse_address(address: &str, default_port: Option<u16>) -> Result<(String, u16), &'static str> {
+    let (host, port) = split_address(address).ok_or("malformed address")?;
+    let port = port
+        .or(default_port)
+        .ok_or("this game has no default port")?;
+    Ok((host.to_string(), port))
+}
+
+/// The host and, if given, the port of `address`.
 /// `None` for an empty host, a host with whitespace, or a port outside 1 to 65535.
-fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
+fn split_address(address: &str) -> Option<(&str, Option<u16>)> {
     if address.parse::<Ipv6Addr>().is_ok() {
-        return Some((address.to_string(), default_port));
+        return Some((address, None));
     }
     let (host, port) = match address.strip_prefix('[') {
         Some(rest) => {
@@ -410,12 +429,12 @@ fn parse_address(address: &str, default_port: u16) -> Option<(String, u16)> {
         return None;
     }
     let port = match port {
-        None => default_port,
+        None => None,
         // `u16::from_str` accepts a leading `+`, so check the digits first.
         Some(port) if !port.bytes().all(|b| b.is_ascii_digit()) => return None,
-        Some(port) => port.parse().ok().filter(|&port| port != 0)?,
+        Some(port) => Some(port.parse().ok().filter(|&port| port != 0)?),
     };
-    Some((host.to_string(), port))
+    Some((host, port))
 }
 
 /// Lines a server pushes on its own, from [`Client::events`].
@@ -505,7 +524,7 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let p = |a| parse_address(a, 27960);
+        let p = |a| parse_address(a, Some(27960)).ok();
         assert_eq!(p("10.0.0.5"), Some(("10.0.0.5".into(), 27960)));
         assert_eq!(p("10.0.0.5:27961"), Some(("10.0.0.5".into(), 27961)));
         assert_eq!(p("quake-1.lan"), Some(("quake-1.lan".into(), 27960)));

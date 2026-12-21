@@ -84,7 +84,8 @@ pub enum Game {
 
 /// What the client needs to know about a game.
 pub(crate) struct Profile {
-    pub default_port: u16,
+    /// `None` when the game has no default port and the address must name one.
+    pub default_port: Option<u16>,
     /// Minimum gap before a command.
     pub pacing: Duration,
     /// Minimum gap before a status query.
@@ -122,26 +123,28 @@ impl Game {
     pub(crate) fn profile(self) -> Profile {
         let (default_port, (pacing, status_pacing), protocol) = match self {
             #[cfg(feature = "quake")]
-            Game::Tremulous => (30720, QUAKE3_PACING, Protocol::Quake(&QUAKE3)),
+            Game::Tremulous => (Some(30720), QUAKE3_PACING, Protocol::Quake(&QUAKE3)),
             #[cfg(feature = "quake")]
-            Game::JediOutcast => (28070, QUAKE3_PACING, Protocol::Quake(&JEDI)),
+            Game::JediOutcast => (Some(28070), QUAKE3_PACING, Protocol::Quake(&JEDI)),
             #[cfg(feature = "quake")]
-            Game::JediAcademy => (29070, QUAKE3_PACING, Protocol::Quake(&JEDI)),
+            Game::JediAcademy => (Some(29070), QUAKE3_PACING, Protocol::Quake(&JEDI)),
             #[cfg(feature = "quake")]
-            Game::SoldierOfFortune2 => (20100, QUAKE3_PACING, Protocol::Quake(&EARLY_QUAKE3)),
+            Game::SoldierOfFortune2 => (Some(20100), QUAKE3_PACING, Protocol::Quake(&EARLY_QUAKE3)),
             #[cfg(feature = "quake")]
-            Game::EliteForce => (27960, QUAKE3_PACING, Protocol::Quake(&EARLY_QUAKE3)),
+            Game::EliteForce => (Some(27960), QUAKE3_PACING, Protocol::Quake(&EARLY_QUAKE3)),
             #[cfg(feature = "quake")]
             Game::CallOfDuty | Game::CallOfDutyUnitedOffensive => {
-                (28960, QUAKE3_PACING, Protocol::Quake(&QUAKE3))
+                (Some(28960), QUAKE3_PACING, Protocol::Quake(&QUAKE3))
             }
             // Untested, so it gets the stricter Quake 3 gap.
             #[cfg(feature = "quake")]
-            Game::MedalOfHonorAlliedAssault => (12203, QUAKE3_PACING, Protocol::Quake(&MOHAA)),
+            Game::MedalOfHonorAlliedAssault => {
+                (Some(12203), QUAKE3_PACING, Protocol::Quake(&MOHAA))
+            }
             #[cfg(feature = "quake")]
-            Game::Quake2 => (27910, DEFAULT_PACING, Protocol::Quake(&QUAKE2)),
+            Game::Quake2 => (Some(27910), DEFAULT_PACING, Protocol::Quake(&QUAKE2)),
             #[cfg(feature = "quake")]
-            Game::QuakeWorld => (27500, DEFAULT_PACING, Protocol::Quake(&QUAKEWORLD)),
+            Game::QuakeWorld => (Some(27500), DEFAULT_PACING, Protocol::Quake(&QUAKEWORLD)),
             #[cfg(feature = "quake")]
             Game::Quake3
             | Game::OpenArena
@@ -149,14 +152,14 @@ impl Game {
             | Game::SmokinGuns
             | Game::ReturnToCastleWolfenstein
             | Game::EnemyTerritory
-            | Game::OtherIdTech3 => (27960, QUAKE3_PACING, Protocol::Quake(&QUAKE3)),
+            | Game::OtherIdTech3 => (Some(27960), QUAKE3_PACING, Protocol::Quake(&QUAKE3)),
             #[cfg(feature = "goldsrc")]
             Game::HalfLife
             | Game::CounterStrike16
             | Game::ConditionZero
             | Game::DayOfDefeat
             | Game::TeamFortressClassic
-            | Game::OtherGoldSrc => (27015, GOLDSRC_PACING, Protocol::GoldSrc),
+            | Game::OtherGoldSrc => (Some(27015), GOLDSRC_PACING, Protocol::GoldSrc),
             #[cfg(feature = "source")]
             Game::CounterStrikeSource
             | Game::DayOfDefeatSource
@@ -166,7 +169,7 @@ impl Game {
             | Game::Left4Dead2
             | Game::CounterStrikeGlobalOffensive
             | Game::CounterStrike2
-            | Game::OtherSource => (27015, SOURCE_PACING, Protocol::Source),
+            | Game::OtherSource => (Some(27015), SOURCE_PACING, Protocol::Source),
         };
         Profile {
             default_port,
@@ -220,23 +223,47 @@ mod tests {
                 (Game::OtherIdTech3, 27960, 1000, 1000, &QUAKE3),
             ]
             .map(|(game, port, gap, status_gap, dialect)| {
-                (game, port, gap, status_gap, Protocol::Quake(dialect))
+                (game, Some(port), gap, status_gap, Protocol::Quake(dialect))
             }),
         );
         #[cfg(feature = "goldsrc")]
         expected.extend([
-            (Game::HalfLife, 27015, 1500, 1500, Protocol::GoldSrc),
-            (Game::CounterStrike16, 27015, 1500, 1500, Protocol::GoldSrc),
-            (Game::ConditionZero, 27015, 1500, 1500, Protocol::GoldSrc),
-            (Game::DayOfDefeat, 27015, 1500, 1500, Protocol::GoldSrc),
+            (Game::HalfLife, Some(27015), 1500, 1500, Protocol::GoldSrc),
             (
-                Game::TeamFortressClassic,
-                27015,
+                Game::CounterStrike16,
+                Some(27015),
                 1500,
                 1500,
                 Protocol::GoldSrc,
             ),
-            (Game::OtherGoldSrc, 27015, 1500, 1500, Protocol::GoldSrc),
+            (
+                Game::ConditionZero,
+                Some(27015),
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
+            (
+                Game::DayOfDefeat,
+                Some(27015),
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
+            (
+                Game::TeamFortressClassic,
+                Some(27015),
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
+            (
+                Game::OtherGoldSrc,
+                Some(27015),
+                1500,
+                1500,
+                Protocol::GoldSrc,
+            ),
         ]);
         #[cfg(feature = "source")]
         expected.extend(
@@ -251,7 +278,7 @@ mod tests {
                 Game::CounterStrike2,
                 Game::OtherSource,
             ]
-            .map(|game| (game, 27015, 100, 1500, Protocol::Source)),
+            .map(|game| (game, Some(27015), 100, 1500, Protocol::Source)),
         );
         for (game, port, gap, status_gap, protocol) in expected {
             let profile = game.profile();

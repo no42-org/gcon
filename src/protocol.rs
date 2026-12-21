@@ -87,10 +87,66 @@ impl Link {
     }
 }
 
+/// The server a client talks to and how to reach it.
+pub(crate) struct Target<'a> {
+    pub network: &'a Network,
+    pub host: &'a str,
+    pub port: u16,
+    pub password: &'a str,
+}
+
+/// A game's public status query. Copy, so an exchange can take it into its task.
+#[derive(Clone, Copy)]
+pub(crate) enum Query {
+    #[cfg(feature = "quake")]
+    Quake(&'static crate::quake::dialect::Dialect),
+    #[cfg(feature = "goldsrc")]
+    GoldSrc,
+    #[cfg(feature = "source")]
+    Source,
+}
+
+impl Query {
+    /// How long one attempt may take, from its first send.
+    pub(crate) fn wait(self) -> Duration {
+        match self {
+            // One request, one reply.
+            #[cfg(feature = "quake")]
+            Query::Quake(_) => Duration::from_millis(500),
+            // Up to four round trips. This is the client's whole status deadline,
+            // so a GoldSrc query gets one attempt.
+            #[cfg(feature = "goldsrc")]
+            Query::GoldSrc => Duration::from_secs(2),
+            // Like GoldSrc: up to four round trips, one attempt.
+            #[cfg(feature = "source")]
+            Query::Source => Duration::from_secs(2),
+        }
+    }
+
+    /// Runs one query on `socket` and closes it. Ends `wait` after the first send.
+    pub(crate) async fn run(self, socket: Socket, wait: Duration) -> Result<Status, Error> {
+        match self {
+            #[cfg(feature = "quake")]
+            Query::Quake(d) => crate::quake::status(socket, d, wait).await,
+            #[cfg(feature = "goldsrc")]
+            Query::GoldSrc => crate::goldsrc::status(socket, wait).await,
+            #[cfg(feature = "source")]
+            Query::Source => crate::source::status(socket, wait).await,
+        }
+    }
+}
+
+/// How a game reports its status.
+pub(crate) enum StatusSource {
+    /// A public query on a socket of its own.
+    Query(Query),
+}
+
 impl Protocol {
     /// Checks and encodes a command. `Error::Auth` for an empty password.
     /// `Error::Invalid` for input the game cannot take. Sends nothing.
-    pub(crate) fn request(self, password: &str, command: &str) -> Result<Request, Error> {
+    pub(crate) fn request(self, target: &Target<'_>, command: &str) -> Result<Request, Error> {
+        let password = target.password;
         match self {
             #[cfg(feature = "quake")]
             Protocol::Quake(d) => crate::quake::request(d, password, command),
@@ -104,13 +160,13 @@ impl Protocol {
     /// Readies one command and sends nothing the server acts on.
     /// Takes `kept` when the server has not closed it, otherwise opens anew.
     /// Resolves the host name. A name that does not resolve is `Error::Timeout`.
-    pub(crate) async fn open(
-        self,
-        network: &Network,
-        host: &str,
-        port: u16,
-        kept: Option<Kept>,
-    ) -> Result<Link, Error> {
+    pub(crate) async fn open(self, target: &Target<'_>, kept: Option<Kept>) -> Result<Link, Error> {
+        let Target {
+            network,
+            host,
+            port,
+            ..
+        } = *target;
         // A datagram family never keeps a connection, so it never gets one here.
         match (self, kept) {
             #[cfg(feature = "quake")]
@@ -126,31 +182,15 @@ impl Protocol {
         }
     }
 
-    /// How long one status attempt may take, from its first send.
-    pub(crate) fn status_wait(self) -> Duration {
-        match self {
-            // One request, one reply.
-            #[cfg(feature = "quake")]
-            Protocol::Quake(_) => Duration::from_millis(500),
-            // Up to four round trips. This is the client's whole status deadline,
-            // so a GoldSrc query gets one attempt.
-            #[cfg(feature = "goldsrc")]
-            Protocol::GoldSrc => Duration::from_secs(2),
-            // Like GoldSrc: up to four round trips, one attempt.
-            #[cfg(feature = "source")]
-            Protocol::Source => Duration::from_secs(2),
-        }
-    }
-
-    /// Runs one status query on `socket` and closes it. Ends `wait` after the first send.
-    pub(crate) async fn status(self, socket: Socket, wait: Duration) -> Result<Status, Error> {
+    /// How this game reports its status.
+    pub(crate) fn status_source(self) -> StatusSource {
         match self {
             #[cfg(feature = "quake")]
-            Protocol::Quake(d) => crate::quake::status(socket, d, wait).await,
+            Protocol::Quake(d) => StatusSource::Query(Query::Quake(d)),
             #[cfg(feature = "goldsrc")]
-            Protocol::GoldSrc => crate::goldsrc::status(socket, wait).await,
+            Protocol::GoldSrc => StatusSource::Query(Query::GoldSrc),
             #[cfg(feature = "source")]
-            Protocol::Source => crate::source::status(socket, wait).await,
+            Protocol::Source => StatusSource::Query(Query::Source),
         }
     }
 
