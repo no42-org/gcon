@@ -52,8 +52,9 @@ fn player(row: &str) -> Result<Player, Error> {
     let (number, rest) = column(row);
     let (_address, rest) = column(rest);
     let (ping, rest) = column(rest);
-    let (guid, name) = column(rest);
-    if number.parse::<u32>().is_err() || guid.is_empty() || name.is_empty() {
+    let (_guid, name) = column(rest);
+    // An empty name covers a missing GUID: `column` leaves no name behind an empty column.
+    if number.parse::<u32>().is_err() || name.is_empty() {
         return Err(Error::Protocol);
     }
     let ping: i32 = ping.parse().map_err(|_| Error::Protocol)?;
