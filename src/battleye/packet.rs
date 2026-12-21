@@ -329,6 +329,16 @@ mod tests {
     }
 
     #[test]
+    fn parts_take_an_answer_at_the_limit() {
+        let mut parts = Parts::default();
+        for index in 0..15 {
+            assert_eq!(parts.push(Some((16, index)), vec![b'x'; 65_536]), Ok(None));
+        }
+        let whole = parts.push(Some((16, 15)), vec![b'x'; 65_536]).unwrap();
+        assert_eq!(whole.map(|text| text.len()), Some(MAX_REPLY));
+    }
+
+    #[test]
     fn parts_refuse_an_answer_above_the_limit() {
         let mut parts = Parts::default();
         for index in 0..16 {

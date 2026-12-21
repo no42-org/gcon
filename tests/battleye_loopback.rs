@@ -267,7 +267,8 @@ async fn a_stopped_server_is_a_timeout() {
 async fn a_server_that_comes_back_is_found_again() {
     let server = Server::bind("127.0.0.1:0").await;
     let address = server.address().to_string();
-    let client = server.client();
+    // A timeout far above the bound below, so a slow machine cannot blur the two.
+    let client = server.client().with_timeout(Duration::from_secs(3));
 
     let first = async {
         server.login().await;
@@ -281,13 +282,13 @@ async fn a_server_that_comes_back_is_found_again() {
     assert_eq!(text.unwrap(), "1.220");
 
     // The server stops. The next send meets an ICMP port unreachable, which the
-    // client reports as a timeout without waiting out its 1 s.
+    // client reports as a timeout without waiting out its 3 s.
     drop(server);
     let start = Instant::now();
     let result = bounded("an answer", BOUND, client.command("version")).await;
     assert_eq!(result, Err(Error::Timeout));
     assert!(
-        start.elapsed() < Duration::from_millis(900),
+        start.elapsed() < Duration::from_secs(2),
         "the stopped server was not reported at once: {:?}",
         start.elapsed()
     );

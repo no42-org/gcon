@@ -460,6 +460,25 @@ async fn a_command_the_task_reaches_at_its_deadline_is_not_sent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_command_whose_deadline_is_the_next_attempt_is_not_sent() {
+    let (session, mut server) = session("test");
+    let start = Instant::now();
+    drop(session.link());
+    let first = server.request().await;
+    login_again(&mut server, &first).await;
+    sleep_until(start + secs(3)).await;
+    // The next attempt is at 5 s, the instant of this deadline.
+    let call = run(&session, "kick 3", secs(2));
+    assert_eq!(call.await.unwrap(), Err(Error::Timeout));
+    assert_eq!(start.elapsed(), secs(5));
+    let socket = accept_login(&mut server).await;
+    assert_eq!(socket.at - start, secs(5));
+    sleep(secs(1)).await;
+    assert!(server.try_request().is_none(), "kick 3 is never sent");
+    players(&session, &mut server, &socket, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_name_lookup_is_bounded() {
     let (session, mut server) = session("test");
     server.set_open_delay(secs(30));

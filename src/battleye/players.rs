@@ -124,6 +124,14 @@ mod tests {
     }
 
     #[test]
+    fn ignores_line_ends_after_the_footer() {
+        for tail in ["\n", "\r\n", "\n\n", "\n\r\n"] {
+            let status = parse(&format!("{PLAYERS}{tail}")).unwrap();
+            assert_eq!(status.players.len(), 6, "{tail:?}");
+        }
+    }
+
+    #[test]
     fn refuses_other_text() {
         let lines: Vec<&str> = PLAYERS.lines().collect();
         let without = |i: usize| {
