@@ -39,6 +39,11 @@ required-features = ["source"]
 name = "openarena"
 required-features = ["quake"]
 
+# A real Quake 3 server, id's or ioquake3.
+[[test]]
+name = "quake3"
+required-features = ["quake"]
+
 # A real HLDS server.
 [[test]]
 name = "hlds"

@@ -1,7 +1,7 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
 # SPDX-License-Identifier: MIT
 
-.PHONY: build test check msrv integration hlds srcds battleye
+.PHONY: build test check msrv integration quake3 hlds srcds battleye
 
 build:
 	cargo build --all-targets
@@ -32,6 +32,11 @@ integration:
 	docker compose up -d --build --wait && \
 	cargo test --test openarena -- --ignored --test-threads=1; \
 	status=$$?; docker compose down; exit $$status
+
+# Needs a running Quake 3 server. GCON_QUAKE3_ADDRESS and GCON_QUAKE3_PASSWORD name it.
+# An ioquake3 server rate limits one source address, so the tests run one at a time.
+quake3:
+	cargo test --test quake3 -- --ignored --test-threads=1
 
 # Needs a running HLDS server. GCON_HLDS_ADDRESS and GCON_HLDS_PASSWORD name it.
 # The server drops packets above a rate limit per address, so the tests run one at a time.

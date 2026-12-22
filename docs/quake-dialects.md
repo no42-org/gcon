@@ -1,31 +1,62 @@
 # Quake dialects
 
-Every value below is read from engine source or marked `unverified`.
+Every value below is read from engine source, was probed on a real server, or is marked `unverified`.
 State `source` means the file was read while writing this page.
+State `lab` means the fact was probed on the three Quake 3 servers listed under "Real Quake 3 servers".
 Paths are relative to the GitHub repository named in the heading.
 
 ## QUAKE3 (ioquake/ioq3)
 
 | Field | Value | Source | State |
 |---|---|---|---|
-| oob prefix | `FF FF FF FF` | `code/server/sv_main.c`, `NET_OutOfBandPrint` calls | source |
-| reply header | `FF FF FF FF` + `print\n` | `SV_FlushRedirect` in `code/server/sv_main.c` | source |
-| status request | `getstatus` | `SV_ConnectionlessPacket`, `Q_stricmp(c, "getstatus")` | source |
-| status header | `FF FF FF FF` + `statusResponse\n` | `SVC_Status`, format `"statusResponse\n%s\n%s"` | source |
-| player line | `%i %i "%s"` (score, ping, name) | `SVC_Status` | source |
-| name, map, max keys | `sv_hostname`, `mapname`, `sv_maxclients` | server info cvars | unverified |
-| bad password | `Bad rconpassword.\n` | `SVC_RemoteCommand` | source |
-| no password | `No rconpassword set on the server.\n` | `SVC_RemoteCommand` | source |
+| oob prefix | `FF FF FF FF` | `code/server/sv_main.c`, `NET_OutOfBandPrint` calls | source, lab |
+| reply header | `FF FF FF FF` + `print\n` | `SV_FlushRedirect` in `code/server/sv_main.c` | source, lab |
+| status request | `getstatus` | `SV_ConnectionlessPacket`, `Q_stricmp(c, "getstatus")` | source, lab |
+| status header | `FF FF FF FF` + `statusResponse\n` | `SVC_Status`, format `"statusResponse\n%s\n%s"` | source, lab |
+| player line | `%i %i "%s"` (score, ping, name) | `SVC_Status` | source, lab |
+| name, map, max keys | `sv_hostname`, `mapname`, `sv_maxclients` | `integration/quake3_probe.py`, the `statusResponse` of all three servers | lab |
+| bad password | `Bad rconpassword.\n` | `SVC_RemoteCommand` | source, lab |
+| no password | `No rconpassword set on the server.\n` | `SVC_RemoteCommand` | source, lab |
 | line length | 1023 bytes for the whole line `rcon <password> <command>` | `SV_ConnectionlessPacket` reads the line with `MSG_ReadStringLine`, which stops at `MAX_STRING_CHARS - 1` in `code/qcommon/msg.c` | source |
-| packet text | `%` and bytes above 127 become `.` | `MSG_ReadStringLine` in `code/qcommon/msg.c` | source |
-| quoting | kept | `SVC_RemoteCommand` steps through `Cmd_Cmd()` past `rcon` and the password and passes the rest unchanged to `Cmd_ExecuteString` | source |
-| reply chunk | 1008 bytes | `SV_OUTPUTBUF_LENGTH (1024 - 16)` | source |
-| flood limit | per address: burst 10, one token per 1000 ms | `SVC_RateLimitAddress( from, 10, 1000 )` in `SVC_Status`, `SVC_RemoteCommand` | source |
+| packet text | `%` and bytes above 127 become `.`. id's 1.32b rewrites only `%`. A byte above 127 stays in the line, and `Cmd_TokenizeString` reads it as whitespace outside quotes, because it compares a signed `char` with `' '`: `echo Jörg x` printed `J rg x`. Inside quotes the byte is kept: `echo "Jörg" x` printed `Jörg x`. Both ioquake3 builds printed `J..rg x` for each. | `MSG_ReadStringLine` in `code/qcommon/msg.c`. For id's 1.32b the same function and `Cmd_TokenizeString` in `code/qcommon/cmd.c` of id-Software/Quake-III-Arena | source, lab |
+| quoting | kept | `SVC_RemoteCommand` steps through `Cmd_Cmd()` past `rcon` and the password and passes the rest unchanged to `Cmd_ExecuteString` | source, lab |
+| reply chunk | 1008 bytes A `cvarlist` reply came as 5 or 6 datagrams, each with its own `print\n` header, the largest 1017 bytes with the header, all within one millisecond. | `SV_OUTPUTBUF_LENGTH (1024 - 16)` | source, lab |
+| flood limit | per address: burst 10, one token per 1000 ms The ioquake3 of 2013 answered 10 of 30 `getstatus` requests sent at once. The two older servers answered all 30. | `SVC_RateLimitAddress( from, 10, 1000 )` in `SVC_Status`, `SVC_RemoteCommand` | source, lab |
 | status shares limit | yes, same per-address bucket as rcon | `SVC_BucketForAddress` keys on the address only | source |
 | bad password limit | global: burst 10, one token per 1000 ms | `SVC_RateLimit( &bucket, 10, 1000 )` | source |
+| rcon gap, older servers | id's 1.32b and the ioquake3 of 2009 drop an `rcon` datagram that follows another within 500 ms, from any address and socket, without a reply. A second command 100 or 400 ms after the first got no answer, one 600 or 1100 ms after it did. The ioquake3 of 2013 answered all four. | `integration/quake3_probe.py` | lab |
 
 The sustained limit of one request per second is stricter than one per 600 ms.
 All Quake 3 dialect games use a pacing of 1000 ms.
+That also covers the 500 ms gap of the older servers for one client.
+The older gap counts every sender, so two programs that send within 500 ms of each other lose the second command, and gcon reports a timeout.
+
+## Real Quake 3 servers
+
+`make quake3` passed against each of these on 2026-12-22, all on Linux with the map `q3dm17`.
+The rows with state `lab` above were probed on them with `integration/quake3_probe.py`.
+
+| Server | Version string |
+|---|---|
+| id Software's point release 1.32b | `Q3 1.32b linux-i386 Nov 14 2002` |
+| ioquake3, build of 2009 | `ioq3 1.36 linux-x86_64 Apr 12 2009` |
+| ioquake3, build of 2013 | `ioq3 1.36_GIT_bc2efc4-2013-12-17` |
+
+Not probed: the 1023-byte line length, the bad password limit, and a server with human players.
+The player lines came from bots, which report ping 0.
+
+## Server setup for `make quake3`
+
+A server needs `pak0.pk3` of a bought Quake 3 in `baseq3`, and `pak1.pk3` to `pak8.pk3` of the 1.32 point release.
+
+```sh
+./ioq3ded.x86_64 +set dedicated 1 +set net_port 27960 +set rconpassword secret +map q3dm17
+```
+
+- `make quake3` reads `GCON_QUAKE3_ADDRESS`, `GCON_QUAKE3_PASSWORD` and, for a map other than `q3dm17`, `GCON_QUAKE3_MAP`.
+- One test adds two bots and kicks every bot again, so use a server of your own.
+- id's `q3ded` of 1.32b is a 32-bit program and stops when its standard input ends.
+  Keep the input open, for example with `tail -f /dev/null | ./q3ded ...`.
 
 ## QUAKE3 variants
 
