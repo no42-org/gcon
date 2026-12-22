@@ -11,6 +11,7 @@ Each fact has a label that says where it comes from:
 - `capture`: a published test log or bug report.
 - `code`: open client code.
 - `unverified`: inference, a single weak source, or no source.
+- `lab`: probed with `integration/source_probe.py` on the servers listed under "Real Source servers".
 
 The client accepts every variant of an `unverified` fact, or fails closed.
 
@@ -48,9 +49,9 @@ What this page cannot promise:
 | Empty server password | Every auth request is refused. A 2008 TF2 log shows such attempts counted toward the ban. | wiki, capture | [Source RCON Protocol](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol), [hlds_linux 2008](https://www.mail-archive.com/hlds_linux@list.valvesoftware.com/msg47060.html) |
 | Ban rule, Source 1 | 5 failures in 30 s, or 10 in total, per IP (`sv_rcon_minfailures`, `sv_rcon_minfailuretime`, `sv_rcon_maxfailures`). `sv_rcon_banpenalty 0` is the default and probably means for good. | valve, unverified | [TF2 cvar list](https://developer.valvesoftware.com/wiki/List_of_Team_Fortress_2_console_commands_and_variables), [CS:S cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Source_console_commands_and_variables) |
 | Ban rule, CS2 | From the 6th wrong password the server closes without an answer, until it restarts. | capture | [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
-| Request size | TF2 and CS:S ban an address for a packet above 1024 bytes (`sv_rcon_maxpacketsize`, `sv_rcon_maxpacketbans 1`). CS2 banned at a `size` field above 1024. Whether Source 1 measures the `size` field or the whole packet is not known. | valve, capture, unverified | [TF2 cvar list](https://developer.valvesoftware.com/wiki/List_of_Team_Fortress_2_console_commands_and_variables), [CS:S cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Source_console_commands_and_variables), [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
+| Request size | TF2 and CS:S ban an address for a packet above 1024 bytes (`sv_rcon_maxpacketsize`, `sv_rcon_maxpacketbans 1`). CS2 banned at a `size` field above 1024. Whether Source 1 measures the `size` field or the whole packet is not known. The CS:S lab server closed the connection on a command packet of 2000 bytes after a good login and did not ban the address, with `sv_rcon_maxpacketbans 1`. | valve, capture, lab, unverified | [TF2 cvar list](https://developer.valvesoftware.com/wiki/List_of_Team_Fortress_2_console_commands_and_variables), [CS:S cvar list](https://developer.valvesoftware.com/wiki/List_of_Counter-Strike:_Source_console_commands_and_variables), [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
 | Command length | At most 510 bytes. A longer one is ignored. CS2 still answers it with an empty reply. | valve, capture | [source-sdk-2013](https://github.com/ValveSoftware/source-sdk-2013) `src/tier1/commandbuffer.cpp`, `src/public/tier1/convar.h`, [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
-| Command before auth | Answered with a failed auth response. It may count as a wrong password. | valve, capture | [Source RCON format](https://www.mail-archive.com/hlds_apps@list.valvesoftware.com/msg00614.html) and its thread |
+| Command before auth | Answered with a failed auth response, by the sources. The two lab servers answered with an empty response value. It may count as a wrong password. | valve, capture, lab | [Source RCON format](https://www.mail-archive.com/hlds_apps@list.valvesoftware.com/msg00614.html) and its thread |
 | Long reply, Source 1 | Several response packets with the command's id, bodies of uneven size up to about 4 KB. Nothing marks the last one. | wiki, capture | [Source RCON Protocol](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol), [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
 | Long reply, CS2 | One packet of any size. `cvarlist` was 361,350 bytes. | capture | [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
 | End marker, Source 1 | An empty response-value packet from the client is mirrored back, followed by a packet with the body `00 01 00 00`. Both carry the marker's id. | wiki, capture | [Source RCON Protocol](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol), [FINDINGS](https://github.com/kldzj/rcon/blob/HEAD/scripts/verify-servers/FINDINGS.md) |
@@ -112,18 +113,52 @@ They describe the client as built.
 
 ## State of the games
 
-All nine Source games are `spec-checked`.
+Half-Life 2: Deathmatch and Counter-Strike: Source are `verified`: `make srcds` passes against the servers below.
+The other seven Source games are `spec-checked`.
 That means they were coded from Valve's wiki, Valve's public SDK and published captures, not from engine source.
 No Source server runs in a container test.
-The smallest real server is a 0.7 GB download from Steam and a 32-bit binary.
 `make srcds` runs the real-server test against a server you start yourself.
-Until that test has run, the games stay `spec-checked`.
+
+## Real Source servers
+
+`make srcds` passed against both on 2026-12-22.
+Both are Valve's dedicated servers for Linux, installed with an anonymous steamcmd login and started with `+sv_lan 1`.
+
+| Server | Steam app | Build | Game | Map |
+|---|---|---|---|---|
+| Half-Life 2: Deathmatch | 232370 | 11345306 | `HalfLife2Deathmatch` | `dm_lockdown` |
+| Counter-Strike: Source | 232330 | 11345315 | `CounterStrikeSource` | `de_dust2` |
+
+`integration/source_probe.py` gave the same result on both, except where a row names one server.
+
+| Fact | Result |
+|---|---|
+| Auth reply | an empty response value with the request id, then the auth response with the request id |
+| Wrong password | an empty response value with the request id, then an auth response with id `-1` |
+| Ban | CS:S answered four wrong passwords within 6 s and closed the connection on the fifth. After that it reset every new connection, also with the right password, and answered A2S requests with `FF FF FF FF 6C` + `Banned by server`. gcon reported `Error::Auth` for a command and for a status query. A server restart ended the ban. |
+| Limits | `sv_rcon_minfailures 5`, `sv_rcon_minfailuretime 30`, `sv_rcon_maxfailures 10`, `sv_rcon_banpenalty 0`, `sv_rcon_maxpacketsize 1024`, `sv_rcon_maxpacketbans 1`, `sv_max_queries_sec 3.0`, `sv_max_queries_window 30` |
+| Replies | `echo gcon` gives `gcon \n`. A cvar write and an empty command give an empty response value. An unknown command gives `Unknown command "<name>"\n`. |
+| Long reply | `cvarlist` came as 51 packets on Half-Life 2: Deathmatch and 43 on CS:S, with bodies of 3717 to 4095 bytes, 205,314 bytes on Half-Life 2: Deathmatch and 173,257 on CS:S. The last line is `<n> total convars/concommands`. |
+| End marker | mirrored as an empty response value, then a packet with the body `00 01 00 00`, both with the marker's id. The same without a command before it. |
+| Several commands at once | ten commands sent in one write were answered in order, each with its own id |
+| Command length | a body of 510 bytes ran. One of 511 or 1000 bytes was answered with `WARNING: Command too long... ignoring!` and the start of the command. |
+| Command rate | 50 `echo` commands, each sent when the reply before it arrived, were all answered within 0.7 s |
+| `rcon_password` change | setting the same value kept the connection. Setting another value closed it without a reply. |
+| Line rules | `echo "a b" c` gives `a b c`, `echo a;echo b` runs two commands, `echo "a;b"` gives `a;b` |
+| Text | outside quotes every byte above 127 becomes a word of its own: `echo Jörg` in UTF-8 gives `J`, `C3`, `B6rg` as three words. Inside quotes the bytes are kept. |
+| Info reply | `I`, protocol 17, after one challenge. The first info request carries no challenge. |
+| Players reply | `D` with no players, after one challenge |
+| Query burst | 40 info requests sent at once were all answered |
+
+Not probed: a status query with players on the server.
+Half-Life 2: Deathmatch has no bots, and the bots of CS:S did not join the empty server.
+Also not probed: `changelevel`, a server without `rcon_password`, split or compressed A2S replies, and every game but these two.
 
 ## Start a small server for `make srcds`
 
-These steps were not tried.
+These steps were run on Debian 13 on 2026-12-22.
 Half-Life 2: Deathmatch is the smallest Source dedicated server.
-It is app 232370, installs with an anonymous steamcmd login, takes about 0.7 GB, and its server binary is 32-bit.
+It is app 232370, installs with an anonymous steamcmd login, takes about 0.8 GB, and its server binary is 32-bit.
 Sources: [Dedicated Servers List](https://developer.valvesoftware.com/wiki/Dedicated_Servers_List), [Source-1-Games #7057](https://github.com/ValveSoftware/Source-1-Games/issues/7057), [LinuxGSM hl2dmserver](https://linuxgsm.com/servers/hl2dmserver/).
 
 Install the server with steamcmd:
@@ -137,13 +172,19 @@ A 64-bit Linux host needs the 32-bit system libraries:
 
 ```sh
 cd "$HOME/hl2dm"
-./srcds_run -game hl2mp -port 27015 +map dm_lockdown +maxplayers 8 +rcon_password secret
+./srcds_run -game hl2mp -ip 192.168.1.20 -port 27015 +map dm_lockdown +maxplayers 8 +rcon_password secret
 ```
+
+- Give the server's own address with `-ip`.
+  Without it the server binds RCON to the address of its host name, which is `127.0.1.1` on Debian, and RCON is not reachable from another machine.
+- The 32-bit libraries on Debian are `lib32gcc-s1` and `lib32stdc++6`.
+- The server looks for `~/.steam/sdk32/steamclient.so`. Link it to `linux32/steamclient.so` of steamcmd.
+- The server reads its console from standard input. Keep the input open when you start it in the background.
 
 Run the tests from the gcon checkout:
 
 ```sh
-GCON_SRCDS_ADDRESS=127.0.0.1:27015 GCON_SRCDS_PASSWORD=secret GCON_SRCDS_GAME=HalfLife2Deathmatch make srcds
+GCON_SRCDS_ADDRESS=192.168.1.20:27015 GCON_SRCDS_PASSWORD=secret GCON_SRCDS_GAME=HalfLife2Deathmatch make srcds
 ```
 
 Set the password right before the first run.
