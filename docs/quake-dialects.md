@@ -142,22 +142,24 @@ Values come from third-party client behaviour (the `02` request and `01` reply p
 | no password | none | `Rcon_Validate` returns 0 for an empty password | source, lab |
 | line length | 1023 bytes for the whole line, a conservative bound | `SVC_RemoteCommand` joins the command into `char remaining[1024]` with `strcat` and no bound | source |
 | quoting | lost | arguments are joined with spaces | source, lab |
-| flood limit | none found for rcon or status Both servers answered 30 of 30 `status` requests sent at once, and a second rcon 100 ms after another. | `QW/server/sv_main.c` | source, lab |
+| flood limit | none found for rcon or status in id's 2.30. MVDSV limits rcon, see "rcon limit" below. Both servers answered 30 of 30 `status` requests sent at once, and a second rcon 100 ms after another. | `QW/server/sv_main.c` | source, lab |
 | packet text | `%` is kept. id's 2.30 splits a word at a byte above 127: `echo Jörg x` printed `J rg x`. MVDSV keeps the byte. | `integration/quake_probe.py` | lab |
 | reply datagram | MVDSV sent `cvarlist` as three datagrams of at most 1340 bytes, each with its own header and NUL. id's 2.30 has no command with output that long. | `integration/quake_probe.py` | lab |
 
 ## MVDSV (QW-Group/mvdsv)
 
-MVDSV follows QUAKEWORLD except for the password.
+MVDSV follows QUAKEWORLD except for the password and the rcon limit.
 The dialect `MVDSV`, used by `Game::QuakeWorldMvdsv`, sends the hashed form.
 Read in `src/sv_main.c` on branch `master` on 2026-12-22, and probed on MVDSV 1.11.
+The rcon limit was probed on 2026-12-22 on the Debian 13 package of MVDSV 1.11, once with `sv_crypt_rcon 0` and once with its defaults.
 
 | Field | Value | Source | State |
 |---|---|---|---|
 | `sv_crypt_rcon` | 1 by default. The server then refuses the plain password with `Bad rcon_password.\n`. `Game::QuakeWorldMvdsv` sends the hashed form. With `sv_crypt_rcon 0` MVDSV takes the plain password of `Game::QuakeWorld` and refuses the hashed form. | `Rcon_Validate`, cvar `sv_crypt_rcon` | source, lab |
 | hashed form | `rcon <digest><time> <command>`. `<time>` is the sender's Unix time as 8 bytes, low byte first, each as two hex digits. `<digest>` is the SHA-1 of `rcon <password><time> ` followed by each command word and a space, as 40 upper-case hex digits. The same digest in lower case was refused. | `Rcon_Validate`, `SHA1_Final` in `src/sha1.c` | source, lab |
 | time window | the time may differ from the server's by `sv_timestamplen` seconds, 60 by default. A time 120 s old was refused. | `Rcon_Validate` | source, lab |
-| rcon limit | `sv_rconlim` requests per second from all senders together, 10 by default, a request above it is refused like a wrong password | `rcon_bandlim`, called from `Rcon_Validate` | source |
+| rcon limit | half of `sv_rconlim` requests per window of one second from all senders together, 5 with the default of 10. The first request after a window starts the next one. A request counts twice, once per password it is checked against, unless it carries the master password. A request with a wrong password counts too. A request above the limit is refused like a wrong password. Of 8 requests sent at once 5 ran and 3 were refused, and one request 1.2 s later ran. After 3 requests with a wrong password, 2 of 3 with the right one ran. Both forms of the password gave the same counts. | `rcon_bandlim`, called from `Rcon_Validate`, which `SVC_RemoteCommand` calls with `master_rcon_password` and then with `rcon_password`. Probe `rconlim` in `integration/quake_probe.py` | source, lab |
+| refusal | gcon reports it as `Error::Auth` and does not latch, for `Game::QuakeWorld` and `Game::QuakeWorldMvdsv`. The next command asks the server again. A wrong password, the rcon limit and a time outside the window get the same reply, and the last two can end without a new password. | `Rcon_Validate` | source, lab |
 | argument limit | 80 arguments, two of them `rcon` and the digest. Later words are not hashed, so gcon refuses a command of more than 78 words. 78 words were accepted and 79 refused. | `MAX_ARGS` in `src/cmd.h`, `Cmd_TokenizeStringEx` | source, lab |
 | words | a word that starts with `"` runs to the next quote, and a word that starts with `//` ends the line. gcon hashes the command split at spaces, so it refuses both. `echo http://x a//b a/*b c"d` was accepted, `echo a //b c` and `echo a "b c" d` were refused like a wrong password. `;`, `$` and extra spaces changed nothing. | `COM_Parse` in `src/common.c` | source, lab |
 | byte 0xFF | `echo a\xffb c` was refused like a wrong password, so gcon refuses a command with `ÿ` | `integration/quake_probe.py` | lab |
