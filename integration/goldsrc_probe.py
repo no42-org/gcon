@@ -10,6 +10,8 @@ limit. After `rate` the server ignores this address for up to a minute.
 usage: PW=<rcon_password> python3 goldsrc_probe.py <host> <port> [probe ...]
 
 Without a probe name every probe but `ban` and `rate` runs. Those two run only by name.
+Run `rate` alone, a minute or more after the last packet from this address.
+The server counts every packet of an address in one window, so earlier ones lower its count.
 """
 import os
 import socket
