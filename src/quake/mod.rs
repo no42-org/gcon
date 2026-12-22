@@ -5,20 +5,29 @@
 
 pub(crate) mod dialect;
 pub(crate) mod packet;
+mod sha1;
 pub(crate) mod status;
 
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
-use crate::quake::dialect::{Dialect, Quoting};
+use crate::quake::dialect::{Dialect, PasswordForm, Quoting};
 use crate::reply::{self, Collected, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The command and password as the game's bytes, or why they cannot be sent.
 /// Checks the command, then the password, then the datagram length.
+/// A dialect with a hashed password refuses a command the server would hash
+/// differently: it answers a digest that does not match like a wrong password,
+/// which would latch the client.
 pub(crate) fn request(d: &Dialect, password: &str, command: &str) -> Result<Request, Error> {
     let command = encode_command(command)?;
+    if matches!(d.password_form, PasswordForm::MvdsvDigest) && !packet::mvdsv_hashes(&command) {
+        return Err(Error::Invalid(
+            "command cannot be sent with a hashed password",
+        ));
+    }
     let password = encode_password(d, password)?;
     if !packet::command_fits(d, &password, &command) {
         return Err(Error::Invalid("command too long"));
@@ -83,9 +92,13 @@ pub(crate) async fn command(
     request: Request,
     deadline: Duration,
 ) -> Result<Reply, Error> {
-    socket
-        .send(&packet::command(d, &request.password, &request.command))
-        .await?;
+    // Read here, after the wait in the queue: MVDSV refuses a time more than 60 s off.
+    // A clock before 1970 sends 0, which the server refuses like a wrong password.
+    let unix_time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let datagram = packet::command(d, &request.password, &request.command, unix_time);
+    socket.send(&datagram).await?;
     let by = reply::deadline_at(deadline);
     let collected = reply::collect(socket, by, |datagram, so_far| {
         so_far.extend_from_slice(packet::payload(d.reply_header, &datagram)?);
@@ -122,7 +135,7 @@ pub(crate) async fn status(socket: Socket, d: &Dialect, wait: Duration) -> Resul
 mod tests {
     use super::*;
     use crate::net::fake::{FakeServer, fake};
-    use crate::quake::dialect::{QUAKE2, QUAKE3, QUAKEWORLD};
+    use crate::quake::dialect::{MVDSV, QUAKE2, QUAKE3, QUAKEWORLD};
     use crate::reply::QUIET;
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
@@ -390,5 +403,51 @@ mod tests {
         let (task, mut server) = run_status(&QUAKE3);
         server.request().await.reply(&print("x"));
         assert_eq!(task.await.unwrap().unwrap_err(), Error::Protocol);
+    }
+
+    #[test]
+    fn mvdsv_refuses_what_the_digest_cannot_cover() {
+        let long = ["a"; 79].join(" ");
+        for command in ["say \"hi\"", "say //b", "say a\u{ff}b", long.as_str()] {
+            assert_eq!(
+                request(&MVDSV, "secret", command).err(),
+                Some(Error::Invalid(
+                    "command cannot be sent with a hashed password"
+                )),
+                "{command}"
+            );
+            assert!(request(&QUAKEWORLD, "secret", command).is_ok(), "{command}");
+        }
+    }
+
+    /// Each of these came back as output from MVDSV 1.11 in the lab.
+    #[test]
+    fn mvdsv_takes_what_the_server_reads_as_plain_words() {
+        let longest = ["a"; 78].join(" ");
+        for command in [
+            "echo http://x a//b a/*b c\"d",
+            "echo a /* b",
+            " echo  lead trail ",
+            "echo a;b $x",
+            longest.as_str(),
+        ] {
+            assert!(request(&MVDSV, "secret", command).is_ok(), "{command}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mvdsv_request_is_stamped_with_the_system_clock() {
+        let (_task, mut server) = run(&MVDSV, 5000);
+        let bytes = server.request().await.bytes;
+        let line = bytes.strip_prefix(b"\xff\xff\xff\xffrcon ").unwrap();
+        assert_eq!(&line[56..], b" status");
+        let stamp = std::str::from_utf8(&line[40..56]).unwrap();
+        let sent = u64::from_str_radix(stamp, 16).unwrap().swap_bytes();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(now.abs_diff(sent) <= 5);
+        assert!(!bytes.windows(6).any(|w| w == b"secret"));
     }
 }
