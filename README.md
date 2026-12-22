@@ -36,7 +36,7 @@ Without a port, **`Client::new`** uses the game's default port.
 | Game | Variant | State |
 | --- | --- | --- |
 | OpenArena | `Game::OpenArena` | verified |
-| Quake 3 | `Game::Quake3` | source-checked |
+| Quake 3 | `Game::Quake3` | verified |
 | Return to Castle Wolfenstein | `Game::ReturnToCastleWolfenstein` | source-checked |
 | Enemy Territory | `Game::EnemyTerritory` | source-checked |
 | Jedi Academy | `Game::JediAcademy` | source-checked |
@@ -73,9 +73,9 @@ Without a port, **`Client::new`** uses the game's default port.
 
 States:
 
-- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena, `make hlds` for the GoldSrc games and `make battleye` for Arma 2 and Arma 3.
+- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena, `make quake3` for Quake 3, `make hlds` for the GoldSrc games and `make battleye` for Arma 2 and Arma 3.
 - **source-checked**: the packet format and reply strings were read in engine source. No server was run.
-  The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
+  The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the Quake 2 name, map and max-players keys.
   For other GoldSrc games this covers RCON only, and their `status()` follows the Valve Developer Wiki.
 - **spec-checked**: coded from Valve's wiki, Valve's public SDK, BattlEye's protocol text, raw probes and published captures, not from engine source.
   No server was run.
@@ -83,6 +83,8 @@ States:
 
 `docs/quake-dialects.md`, `docs/goldsrc.md`, `docs/source.md` and `docs/battleye.md` list every value and where it came from.
 The verified OpenArena server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
+The verified Quake 3 servers are id's 1.32b for Linux and two ioquake3 builds, of 2009 and 2013.
+Their status query was read with two bots on the server.
 The verified GoldSrc server is Valve's HLDS for Linux, build 10211, with each of the five games.
 Its status query was read with five Condition Zero bots on the server, and it also answers with `sv_lan 1`.
 The verified Arma 3 server is the Linux build 2.22.154089 with BattlEye 1.221.
@@ -126,11 +128,14 @@ Replies carry no proof of origin, so someone who can forge the server's address 
 The client spaces its sends to one server.
 The gap is 1000 ms for every Quake 3 engine game, the Jedi games included, because ioquake3 drops requests above one per second per address.
 Medal of Honor Allied Assault also gets 1000 ms, because it is untested.
+id's Quake 3 1.32b and old ioquake3 builds drop an rcon command that follows any other within 500 ms, whoever sent it.
+One client stays clear of that, but two programs that send to one such server at the same moment can lose a command, which shows as a timeout.
 The gap is 600 ms for Quake 2 and QuakeWorld.
 Source commands are 100 ms apart, and Source status queries 1500 ms.
 A call can wait for the gap before it sends.
 
 ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
+id's Quake 3 1.32b drops the non-ASCII character instead.
 gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
 A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
@@ -253,6 +258,16 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 The server drops requests above a burst of 10 and then one per second per address.
 The integration tests run one at a time to stay under that limit.
+
+Run the tests against a Quake 3 server that you start yourself.
+Set `GCON_QUAKE3_ADDRESS` to its address and `GCON_QUAKE3_PASSWORD` to its RCON password:
+
+```sh
+GCON_QUAKE3_ADDRESS=192.168.1.20:27960 GCON_QUAKE3_PASSWORD=secret make quake3
+```
+
+One test adds two bots and kicks every bot again.
+`docs/quake-dialects.md` shows how to start the server for them.
 
 Run the tests against a GoldSrc server that you start yourself.
 Set `GCON_HLDS_ADDRESS` to its address and `GCON_HLDS_PASSWORD` to its RCON password:
