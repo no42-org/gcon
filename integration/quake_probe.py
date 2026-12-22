@@ -169,7 +169,7 @@ def no_password():
 
 @probe
 def crypt_rcon():
-    """MVDSV with sv_crypt_rcon 1: the plain password, its SHA-1 form, a lower-case digest, a stale time"""
+    """MVDSV with sv_crypt_rcon 1: the plain password, its SHA-1 form, a lower-case digest, a stale time, odd commands"""
     def hashed(command, at, digest_case=str.upper):
         # Eight bytes of time, low byte first, each as two hex digits.
         stamp = struct.pack("<q", int(at)).hex().upper().encode()
@@ -189,3 +189,17 @@ def crypt_rcon():
     print("  SHA-1 of the line with a time 120 s ago")
     exchange(hashed(b"echo gcon", time.time() - 120))
 
+    time.sleep(1.1)
+    print("  commands whose words the server may read differently, each hashed as split at spaces")
+    for command in (
+        b'echo http://x a//b a/*b c"d',
+        b"echo a //b c",
+        b'echo a "b c" d',
+        b" echo  a;b $x ",
+        b"echo a\xffb c",
+        b"echo " + b" ".join([b"a"] * 77),
+        b"echo " + b" ".join([b"a"] * 78),
+        b"echo " + b"a" * (1023 - 62 - 5),
+    ):
+        exchange(hashed(command, time.time()))
+        time.sleep(0.3)

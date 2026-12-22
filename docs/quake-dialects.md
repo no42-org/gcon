@@ -54,7 +54,7 @@ A server needs `pak0.pk3` of a bought Quake 3 in `baseq3`, and `pak1.pk3` to `pa
 ```
 
 - `make quake` reads `GCON_QUAKE_ADDRESS` and `GCON_QUAKE_PASSWORD`.
-  `GCON_QUAKE_GAME` is `Quake3`, `Quake2` or `QuakeWorld`, and `Quake3` without it.
+  `GCON_QUAKE_GAME` is `Quake3`, `Quake2`, `QuakeWorld` or `QuakeWorldMvdsv`, and `Quake3` without it.
   `GCON_QUAKE_MAP` names a map other than `q3dm17`, `q2dm1` or `dm4`.
 - On Quake 3 one test adds two bots and kicks every bot again, so use a server of your own.
 - id's `q3ded` of 1.32b is a 32-bit program and stops when its standard input ends.
@@ -149,19 +149,24 @@ Values come from third-party client behaviour (the `02` request and `01` reply p
 ## MVDSV (QW-Group/mvdsv)
 
 MVDSV follows QUAKEWORLD except for the password.
+The dialect `MVDSV`, used by `Game::QuakeWorldMvdsv`, sends the hashed form.
 Read in `src/sv_main.c` on branch `master` on 2026-12-22, and probed on MVDSV 1.11.
 
 | Field | Value | Source | State |
 |---|---|---|---|
-| `sv_crypt_rcon` | 1 by default. The server then refuses the plain password with `Bad rcon_password.\n`. gcon sends the plain password, so it reports a wrong password on such a server. With `sv_crypt_rcon 0` MVDSV takes the plain password. | `Rcon_Validate`, cvar `sv_crypt_rcon` | source, lab |
+| `sv_crypt_rcon` | 1 by default. The server then refuses the plain password with `Bad rcon_password.\n`. `Game::QuakeWorldMvdsv` sends the hashed form. With `sv_crypt_rcon 0` MVDSV takes the plain password of `Game::QuakeWorld` and refuses the hashed form. | `Rcon_Validate`, cvar `sv_crypt_rcon` | source, lab |
 | hashed form | `rcon <digest><time> <command>`. `<time>` is the sender's Unix time as 8 bytes, low byte first, each as two hex digits. `<digest>` is the SHA-1 of `rcon <password><time> ` followed by each command word and a space, as 40 upper-case hex digits. The same digest in lower case was refused. | `Rcon_Validate`, `SHA1_Final` in `src/sha1.c` | source, lab |
 | time window | the time may differ from the server's by `sv_timestamplen` seconds, 60 by default. A time 120 s old was refused. | `Rcon_Validate` | source, lab |
 | rcon limit | `sv_rconlim` requests per second from all senders together, 10 by default, a request above it is refused like a wrong password | `rcon_bandlim`, called from `Rcon_Validate` | source |
+| argument limit | 80 arguments, two of them `rcon` and the digest. Later words are not hashed, so gcon refuses a command of more than 78 words. 78 words were accepted and 79 refused. | `MAX_ARGS` in `src/cmd.h`, `Cmd_TokenizeStringEx` | source, lab |
+| words | a word that starts with `"` runs to the next quote, and a word that starts with `//` ends the line. gcon hashes the command split at spaces, so it refuses both. `echo http://x a//b a/*b c"d` was accepted, `echo a //b c` and `echo a "b c" d` were refused like a wrong password. `;`, `$` and extra spaces changed nothing. | `COM_Parse` in `src/common.c` | source, lab |
+| byte 0xFF | `echo a\xffb c` was refused like a wrong password, so gcon refuses a command with `ÿ` | `integration/quake_probe.py` | lab |
+| line length | a hashed command line of 1023 bytes was accepted and run | `integration/quake_probe.py` | lab |
 | changing it | `sv_crypt_rcon` and `sv_timestamplen` cannot be set through rcon with `rcon_password` | `SVC_RemoteCommand` | source |
 
 ## Real Quake 2 and QuakeWorld servers
 
-`make quake` passed against the first four of these on 2026-12-22.
+`make quake` passed against all five on 2026-12-22.
 All five ran on Linux.
 
 | Server | Version | Game | Map |
@@ -170,10 +175,9 @@ All five ran on Linux.
 | id Software's Quake 2 | `3.20 i386 Oct 14 1998 Linux` | `Quake2` | `q2dm1` |
 | id Software's `qwsv` | `2.30` | `QuakeWorld` | `dm4` |
 | MVDSV, Debian 13 package, `sv_crypt_rcon 0` | `MVDSV 1.11` | `QuakeWorld` | `dm4` |
-| MVDSV, Debian 13 package, defaults | `MVDSV 1.11` | `QuakeWorld` | `dm4` |
+| MVDSV, Debian 13 package, defaults | `MVDSV 1.11` | `QuakeWorldMvdsv` | `dm4` |
 
-MVDSV with its defaults fails the two tests that send a command, with a wrong-password error.
-Its status and wrong-password tests pass.
+Each MVDSV server fails the three tests that send a command when run as the other game, with a wrong-password error.
 
 Not probed: the player lines, because neither game has bots and no player joined, and the 1023-byte line length.
 

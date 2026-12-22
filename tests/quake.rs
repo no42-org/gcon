@@ -6,7 +6,8 @@
 //! The client against a real Quake 3, Quake 2 or QuakeWorld server.
 //! Start the server yourself, then run `make quake` with `GCON_QUAKE_ADDRESS` and
 //! `GCON_QUAKE_PASSWORD` set.
-//! `GCON_QUAKE_GAME` names the `Game` variant: `Quake3`, `Quake2` or `QuakeWorld`.
+//! `GCON_QUAKE_GAME` names the `Game` variant: `Quake3`, `Quake2`, `QuakeWorld` or
+//! `QuakeWorldMvdsv`.
 //! It defaults to `Quake3`.
 //! `GCON_QUAKE_MAP` names the map the server runs.
 //! It defaults to `q3dm17`, `q2dm1` or `dm4`.
@@ -32,7 +33,7 @@ struct Server {
 }
 
 /// id's QuakeWorld server 2.30 has no listing longer than `serverinfo`.
-const SERVERS: [Server; 3] = [
+const SERVERS: [Server; 4] = [
     Server {
         game: Game::Quake3,
         map: "q3dm17",
@@ -48,6 +49,11 @@ const SERVERS: [Server; 3] = [
         map: "dm4",
         long_command: ("serverinfo", "map "),
     },
+    Server {
+        game: Game::QuakeWorldMvdsv,
+        map: "dm4",
+        long_command: ("cvarlist", " variables"),
+    },
 ];
 
 fn var(name: &str) -> String {
@@ -62,7 +68,9 @@ fn server() -> &'static Server {
     SERVERS
         .iter()
         .find(|server| format!("{:?}", server.game) == name)
-        .unwrap_or_else(|| panic!("GCON_QUAKE_GAME={name} is not Quake3, Quake2 or QuakeWorld"))
+        .unwrap_or_else(|| {
+            panic!("GCON_QUAKE_GAME={name} is not Quake3, Quake2, QuakeWorld or QuakeWorldMvdsv")
+        })
 }
 
 /// A new client with `password`, once the server takes an rcon command again after the
@@ -81,6 +89,14 @@ async fn client() -> Client {
 async fn echo_round_trip() {
     let text = client().await.command("echo gcon-ok").await.unwrap();
     assert!(text.contains("gcon-ok"), "{text:?}");
+}
+
+/// A character outside ASCII does not turn the command into a wrong password.
+#[tokio::test]
+#[ignore = "needs a Quake server, see the module comment"]
+async fn non_ascii_command_is_taken() {
+    let reply = client().await.command("echo J\u{f6}rg").await;
+    assert!(reply.is_ok(), "{reply:?}");
 }
 
 #[tokio::test]

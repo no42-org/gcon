@@ -21,6 +21,18 @@ pub(crate) enum Quoting {
     Lost,
 }
 
+/// How the rcon password goes on the wire.
+#[derive(Clone, Copy)]
+pub(crate) enum PasswordForm {
+    /// `rcon <password> <command>`
+    Plain,
+    /// MVDSV with `sv_crypt_rcon 1`: `rcon <digest><time> <command>`.
+    /// `<time>` is the sender's Unix time as 8 bytes, low byte first, each as two
+    /// upper-case hex digits. `<digest>` is the SHA-1 of `rcon <password><time> `
+    /// followed by each command word and a space, as 40 upper-case hex digits.
+    MvdsvDigest,
+}
+
 /// Everything that differs between the Quake protocol variants.
 /// Each value is sourced in `docs/quake-dialects.md`.
 pub(crate) struct Dialect {
@@ -39,7 +51,8 @@ pub(crate) struct Dialect {
     pub bad_password: &'static str,
     /// The whole reply text when the server has no password set, if it says so.
     pub no_password: Option<&'static str>,
-    /// The longest request line `rcon <password> <command>` the server reads whole, in bytes.
+    pub password_form: PasswordForm,
+    /// The longest request line the server reads whole, in bytes.
     pub max_line_len: usize,
     pub quoting: Quoting,
     /// Whether the server turns `%` into `.` while it reads a packet.
@@ -57,6 +70,7 @@ pub(crate) static QUAKE3: Dialect = Dialect {
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rconpassword.\n",
     no_password: Some("No rconpassword set on the server.\n"),
+    password_form: PasswordForm::Plain,
     max_line_len: 1023,
     quoting: Quoting::Kept,
     rewrites_percent: true,
@@ -93,6 +107,7 @@ pub(crate) static QUAKE2: Dialect = Dialect {
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rcon_password.\n",
     no_password: None,
+    password_form: PasswordForm::Plain,
     max_line_len: 1023,
     quoting: Quoting::Lost,
     rewrites_percent: false,
@@ -104,4 +119,10 @@ pub(crate) static QUAKEWORLD: Dialect = Dialect {
     map_key: "map",
     player_line: PlayerLine::QuakeWorld,
     ..QUAKE2
+};
+
+/// MVDSV with its default `sv_crypt_rcon 1`, which refuses the plain password.
+pub(crate) static MVDSV: Dialect = Dialect {
+    password_form: PasswordForm::MvdsvDigest,
+    ..QUAKEWORLD
 };

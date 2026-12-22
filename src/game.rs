@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::protocol::Protocol;
 #[cfg(feature = "quake")]
-use crate::quake::dialect::{EARLY_QUAKE3, JEDI, MOHAA, QUAKE2, QUAKE3, QUAKEWORLD};
+use crate::quake::dialect::{EARLY_QUAKE3, JEDI, MOHAA, MVDSV, QUAKE2, QUAKE3, QUAKEWORLD};
 
 /// A game whose servers gcon can talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +45,14 @@ pub enum Game {
     Quake2,
     #[cfg(feature = "quake")]
     QuakeWorld,
+    /// A QuakeWorld server running MVDSV with `sv_crypt_rcon 1`, its default.
+    /// The password is sent as a time-stamped SHA-1 digest, never in the clear.
+    /// The server refuses a clock more than 60 s off like a wrong password.
+    /// A command with a word that starts with `"` or `//`, with `ÿ`, or with more
+    /// than 78 words is `Error::Invalid`: the server would refuse it the same way.
+    /// Use [`Game::QuakeWorld`] for MVDSV with `sv_crypt_rcon 0`.
+    #[cfg(feature = "quake")]
+    QuakeWorldMvdsv,
     /// Any other game on the Quake 3 engine. Uses stock Quake 3 behaviour.
     #[cfg(feature = "quake")]
     OtherIdTech3,
@@ -159,6 +167,8 @@ impl Game {
             #[cfg(feature = "quake")]
             Game::QuakeWorld => (Some(27500), DEFAULT_PACING, Protocol::Quake(&QUAKEWORLD)),
             #[cfg(feature = "quake")]
+            Game::QuakeWorldMvdsv => (Some(27500), DEFAULT_PACING, Protocol::Quake(&MVDSV)),
+            #[cfg(feature = "quake")]
             Game::Quake3
             | Game::OpenArena
             | Game::UrbanTerror
@@ -240,6 +250,7 @@ mod tests {
                 (Game::MedalOfHonorAlliedAssault, 12203, 1000, 1000, &MOHAA),
                 (Game::Quake2, 27910, 600, 600, &QUAKE2),
                 (Game::QuakeWorld, 27500, 600, 600, &QUAKEWORLD),
+                (Game::QuakeWorldMvdsv, 27500, 600, 600, &MVDSV),
                 (Game::OtherIdTech3, 27960, 1000, 1000, &QUAKE3),
             ]
             .map(|(game, port, gap, status_gap, dialect)| {
