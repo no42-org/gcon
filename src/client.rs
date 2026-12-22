@@ -1335,8 +1335,8 @@ mod goldsrc_tests {
 
     #[tokio::test(start_paused = true)]
     async fn goldsrc_invalid_input_sends_nothing() {
-        // The longest command for `secret` fills the 515-byte datagram with a 10-digit challenge.
-        let too_long = "x".repeat(515 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
+        // The longest command for `secret` fills the 514-byte datagram with a 10-digit challenge.
+        let too_long = "x".repeat(514 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
         for (password, command) in [
             ("a\"b", "status"),
             ("secret", "a\nb"),

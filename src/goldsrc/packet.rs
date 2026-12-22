@@ -6,8 +6,9 @@
 use crate::error::Error;
 use crate::text::without_trailing_nuls;
 
-/// Longest `rcon` datagram the server answers.
-pub(crate) const MAX_DATAGRAM: usize = 515;
+/// Longest `rcon` datagram every server answers. ReHLDS answers 515 bytes,
+/// Valve's HLDS build 10211 only 514.
+pub(crate) const MAX_DATAGRAM: usize = 514;
 /// Longest decimal `u32`.
 pub(crate) const MAX_CHALLENGE_DIGITS: usize = 10;
 
@@ -144,8 +145,8 @@ mod tests {
 
     #[test]
     fn command_fits_counts_the_longest_challenge() {
-        // 4 header + "rcon " + 10 digits + ' ' + '"' + password + '"' + ' ' + command <= 515
-        let room = 515 - (4 + 5 + 10 + 1 + 1 + 6 + 1 + 1);
+        // 4 header + "rcon " + 10 digits + ' ' + '"' + password + '"' + ' ' + command <= 514
+        let room = 514 - (4 + 5 + 10 + 1 + 1 + 6 + 1 + 1);
         assert!(command_fits(b"secret", &vec![b'a'; room]));
         assert!(!command_fits(b"secret", &vec![b'a'; room + 1]));
     }
