@@ -125,6 +125,8 @@ Both return `Error::Auth`, and the client then sends no more commands.
 MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
 Use `Game::QuakeWorldMvdsv` for an MVDSV server with `sv_crypt_rcon 1`, and `Game::QuakeWorld` for one with 0.
 `Game::QuakeWorldMvdsv` sends a SHA-1 digest of the password, the command and the time, and never the password itself.
+The digest does not protect the session.
+Anyone who reads a request can send it again for 60 seconds, and can test guessed passwords against it offline.
 The server cannot be asked which setting it has, and the wrong variant fails every command as a wrong password.
 So does a clock that differs from the server's by more than 60 seconds.
 This variant refuses, with `Error::Invalid`, a command with a word that starts with `"` or `//`, with the character `ÿ`, or with more than 78 words.
