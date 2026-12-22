@@ -42,6 +42,7 @@ Without a port, **`Client::new`** uses the game's default port.
 | Jedi Academy | `Game::JediAcademy` | source-checked |
 | Quake 2 | `Game::Quake2` | verified |
 | QuakeWorld | `Game::QuakeWorld` | verified |
+| QuakeWorld on MVDSV | `Game::QuakeWorldMvdsv` | verified |
 | Half-Life | `Game::HalfLife` | verified |
 | Counter-Strike 1.6 | `Game::CounterStrike16` | verified |
 | Condition Zero | `Game::ConditionZero` | verified |
@@ -86,7 +87,8 @@ The verified OpenArena server is the `openarena-server` package of Debian 13, st
 The verified Quake 3 servers are id's 1.32b for Linux and two ioquake3 builds, of 2009 and 2013.
 Their status query was read with two bots on the server.
 The verified Quake 2 servers are id's 3.20 for Linux and Yamagi Quake II 8.50.
-The verified QuakeWorld servers are id's `qwsv` 2.30 and MVDSV 1.11 with `sv_crypt_rcon 0`.
+The verified QuakeWorld servers are id's `qwsv` 2.30 and MVDSV 1.11.
+MVDSV ran once with `sv_crypt_rcon 0` for `Game::QuakeWorld` and once with its defaults for `Game::QuakeWorldMvdsv`.
 No player was on the Quake 2 and QuakeWorld servers, so their player lines are still read from source only.
 The verified GoldSrc server is Valve's HLDS for Linux, build 10211, with each of the five games.
 Its status query was read with five Condition Zero bots on the server, and it also answers with `sv_lan 1`.
@@ -96,7 +98,7 @@ Both ran without a mission and without players, and `docs/battleye.md` lists wha
 
 ## What to know
 
-The password travels in clear text.
+The password travels in clear text, except with `Game::QuakeWorldMvdsv`.
 Anyone on the network path can read it.
 
 `Error::Timeout` means no reply was seen.
@@ -117,10 +119,16 @@ Elite Force, Soldier of Fortune 2 and Medal of Honor get the same strict rule, b
 There a name with a space, `"`, `;`, `$`, `//` or `/*` is refused, so address that player by client number.
 
 Quake 2 and QuakeWorld cannot tell a missing server password from a wrong one.
-MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
-gcon sends the plain password, so on such a server every command fails as a wrong password.
 Both return `Error::Auth`, and the client then sends no more commands.
 `status` still works.
+
+MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
+Use `Game::QuakeWorldMvdsv` for an MVDSV server with `sv_crypt_rcon 1`, and `Game::QuakeWorld` for one with 0.
+`Game::QuakeWorldMvdsv` sends a SHA-1 digest of the password, the command and the time, and never the password itself.
+The server cannot be asked which setting it has, and the wrong variant fails every command as a wrong password.
+So does a clock that differs from the server's by more than 60 seconds.
+This variant refuses, with `Error::Invalid`, a command with a word that starts with `"` or `//`, with the character `ÿ`, or with more than 78 words.
+MVDSV answers each of them as it answers a wrong password.
 
 The password latch never clears.
 Make a new `Client` once the password is fixed.
@@ -267,7 +275,7 @@ The integration tests run one at a time to stay under that limit.
 
 Run the tests against a Quake 3, Quake 2 or QuakeWorld server that you start yourself.
 Set `GCON_QUAKE_ADDRESS` to its address and `GCON_QUAKE_PASSWORD` to its RCON password.
-Set `GCON_QUAKE_GAME` to `Quake3`, `Quake2` or `QuakeWorld`.
+Set `GCON_QUAKE_GAME` to `Quake3`, `Quake2`, `QuakeWorld` or `QuakeWorldMvdsv`.
 Without it the tests use `Quake3`:
 
 ```sh
