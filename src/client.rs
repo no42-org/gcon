@@ -165,11 +165,11 @@ impl Client {
     /// A rejected password latches the client and its clones:
     /// every later command returns `Error::Auth` without sending anything.
     /// The latch never clears. Make a new `Client` after the password is fixed.
-    /// A GoldSrc server bans an address for good after five wrong passwords.
-    /// ReHLDS counts them per address and port, and gcon uses a new local port for
-    /// each exchange, so on ReHLDS gcon alone does not reach that limit.
-    /// Valve's closed build is unchecked and a NAT may keep one port, so the latch
-    /// still makes gcon send a rejected password only once.
+    /// A GoldSrc server bans an address for good after a few wrong passwords in a row.
+    /// ReHLDS and Valve's HLDS count them per address and port, and gcon uses a new
+    /// local port for each exchange, so gcon alone does not reach that limit.
+    /// A NAT may keep one port, so the latch still makes gcon send a rejected
+    /// password only once.
     /// A Source server without a password answers like a wrong password, so it latches too.
     /// A ban, a missing privilege, a stale challenge (GoldSrc `Bad challenge.`) or a
     /// Quake-family or GoldSrc server without a password does not latch.
@@ -1335,8 +1335,8 @@ mod goldsrc_tests {
 
     #[tokio::test(start_paused = true)]
     async fn goldsrc_invalid_input_sends_nothing() {
-        // The longest command for `secret` fills the 515-byte datagram with a 10-digit challenge.
-        let too_long = "x".repeat(515 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
+        // The longest command for `secret` fills the 514-byte datagram with a 10-digit challenge.
+        let too_long = "x".repeat(514 - b"\xff\xff\xff\xffrcon 4294967295 \"secret\" ".len() + 1);
         for (password, command) in [
             ("a\"b", "status"),
             ("secret", "a\nb"),

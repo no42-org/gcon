@@ -178,7 +178,7 @@ mod tests {
                 "{password:?} {command:?}"
             );
         }
-        let room = 515 - (4 + 5 + 10 + 1 + 1 + 6 + 1 + 1);
+        let room = 514 - (4 + 5 + 10 + 1 + 1 + 6 + 1 + 1);
         assert!(request("secret", &"a".repeat(room)).is_ok());
         assert!(matches!(
             request("secret", &"a".repeat(room + 1)),
