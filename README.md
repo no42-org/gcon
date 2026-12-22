@@ -49,10 +49,10 @@ Without a port, **`Client::new`** uses the game's default port.
 | Day of Defeat | `Game::DayOfDefeat` | verified |
 | Team Fortress Classic | `Game::TeamFortressClassic` | verified |
 | Other GoldSrc games | `Game::OtherGoldSrc` | source-checked |
-| Counter-Strike: Source | `Game::CounterStrikeSource` | spec-checked |
+| Counter-Strike: Source | `Game::CounterStrikeSource` | verified |
 | Day of Defeat: Source | `Game::DayOfDefeatSource` | spec-checked |
 | Team Fortress 2 | `Game::TeamFortress2` | spec-checked |
-| Half-Life 2: Deathmatch | `Game::HalfLife2Deathmatch` | spec-checked |
+| Half-Life 2: Deathmatch | `Game::HalfLife2Deathmatch` | verified |
 | Garry's Mod | `Game::GarrysMod` | spec-checked |
 | Left 4 Dead 2 | `Game::Left4Dead2` | spec-checked |
 | Counter-Strike: Global Offensive | `Game::CounterStrikeGlobalOffensive` | spec-checked |
@@ -74,7 +74,7 @@ Without a port, **`Client::new`** uses the game's default port.
 
 States:
 
-- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena, `make quake` for Quake 3, Quake 2 and QuakeWorld, `make hlds` for the GoldSrc games and `make battleye` for Arma 2 and Arma 3.
+- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena, `make quake` for Quake 3, Quake 2 and QuakeWorld, `make hlds` for the GoldSrc games, `make srcds` for Half-Life 2: Deathmatch and Counter-Strike: Source, and `make battleye` for Arma 2 and Arma 3.
 - **source-checked**: the packet format and reply strings were read in engine source. No server was run.
   The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the Jedi Outcast dialect.
   For other GoldSrc games this covers RCON only, and their `status()` follows the Valve Developer Wiki.
@@ -92,6 +92,8 @@ MVDSV ran once with `sv_crypt_rcon 0` for `Game::QuakeWorld` and once with its d
 No player was on the Quake 2 and QuakeWorld servers, so their player lines are still read from source only.
 The verified GoldSrc server is Valve's HLDS for Linux, build 10211, with each of the five games.
 Its status query was read with five Condition Zero bots on the server, and it also answers with `sv_lan 1`.
+The verified Source servers are Valve's Half-Life 2: Deathmatch and Counter-Strike: Source dedicated servers for Linux, builds 11345306 and 11345315.
+No player was on them, so the player list of a Source status query is still unverified.
 The verified Arma 3 server is the Linux build 2.22.154089 with BattlEye 1.221.
 The verified Arma 2 server is Operation Arrowhead 1.64.144629 with BattlEye 1.219, run under Wine.
 Both ran without a mission and without players, and `docs/battleye.md` lists what that leaves open.
@@ -191,7 +193,7 @@ Source 1 bans after 5 wrong passwords in 30 seconds or 10 in total.
 CS2 locks an address out after 5 until it restarts.
 
 A Source server ignores a command over 510 bytes.
-It bans the address for a packet over 1024 bytes.
+It closes the connection for a packet over 1024 bytes and may ban the address.
 gcon refuses a command over 510 bytes and a password over 1010 bytes before it sends anything.
 That keeps every packet within 1024 bytes.
 `changelevel` returns its reply even when the server then drops the connection.
@@ -204,6 +206,7 @@ Use one client per server.
 The server logs every command with the sender's address.
 
 `;` splits a Source command line.
+Outside quotes a Source server splits a word at every byte above 127, so a name such as `Jörg` arrives in pieces.
 Put player names through `quote`.
 A name with a double quote cannot be quoted.
 Use the player's `#userid`.

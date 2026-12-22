@@ -65,7 +65,6 @@ async fn commands_on_one_client() {
     assert!(result.is_ok(), "{result:?}");
 
     // Source 1 splits this reply over several packets. CS2 sends it as one.
-    // The last line is not verified against a real server. If it differs, fix this assertion.
     let text = client.command("cvarlist").await.unwrap();
     assert!(text.len() > 8 * 1024, "{} bytes", text.len());
     let last = text.trim_end().lines().last().unwrap_or_default();
