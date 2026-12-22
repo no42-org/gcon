@@ -135,7 +135,7 @@ Source commands are 100 ms apart, and Source status queries 1500 ms.
 A call can wait for the gap before it sends.
 
 ioquake3-based servers replace a `%` or a non-ASCII character in a command with `.`.
-id's Quake 3 1.32b drops the non-ASCII character instead.
+id's Quake 3 1.32b reads a non-ASCII character outside quotes as a space instead, so it splits a word.
 gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
 A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.

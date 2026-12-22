@@ -3,11 +3,12 @@
 """Raw probes of a Quake 3 server, without gcon.
 
 They are the source of the facts marked `lab` in docs/quake-dialects.md.
-Run them only against a server of your own: `flood` runs into its rate limit.
+Run them only against a server of your own: `flood` runs into its rate limit,
+and `no_password` clears the rcon password until the server restarts.
 
 usage: PW=<rconpassword> python3 quake3_probe.py <host> <port> [probe ...]
 
-Without a probe name every probe runs.
+Without a probe name every probe but `no_password` runs. `no_password` runs only by name.
 """
 import os
 import socket
@@ -50,17 +51,18 @@ def rcon(command, password=PASSWORD, **kwargs):
 
 
 def probe(function):
-    """Runs `function` now if its name was asked for, or if no name was given."""
-    if not WANTED or function.__name__ in WANTED:
-        print(f"\n=== {function.__name__}: {function.__doc__}")
+    """Runs `function` now if its name was asked for, or by default if it is not `no_password`."""
+    name = function.__name__
+    if name in WANTED or (not WANTED and name != "no_password"):
+        print(f"\n=== {name}: {function.__doc__}")
         function()
     return function
 
 
 @probe
 def commands():
-    """echo, an unknown command, a command without output, quotes and a comment"""
-    for command in (b"echo gcon", b"gcon_no_such_command", b"wait", b"sv_hostname", b'echo "a;b" // c', b"echo 100% \xc3\xa4"):
+    """echo, an unknown command, a command without output, quotes, a comment, `%` and non-ASCII bytes"""
+    for command in (b"echo gcon", b"gcon_no_such_command", b"wait", b"sv_hostname", b'echo "a;b" // c', b"echo 100% J\xc3\xb6rg x", b'echo "J\xc3\xb6rg" x'):
         print(f"  {command!r}")
         rcon(command)
         time.sleep(1.1)
