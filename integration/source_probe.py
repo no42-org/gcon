@@ -5,11 +5,13 @@
 They are the source of the facts marked `lab` in docs/source.md.
 Run them only against a server of your own: `ban` sends wrong passwords until
 the server bans this address, `big_packet` sends a request the server may ban
-for, and `flood` runs into the query rate limit.
+for, `password_change` sets another rcon_password for a moment, and `flood`
+runs into the query rate limit.
 
 usage: PW=<rcon_password> python3 source_probe.py <host> <port> [probe ...]
 
-Without a probe name every probe but `ban` and `big_packet` runs. Those two run only by name.
+Without a probe name every probe but `ban`, `big_packet` and `password_change` runs.
+Those three run only by name.
 """
 import os
 import socket
@@ -21,7 +23,7 @@ HOST, PORT = sys.argv[1], int(sys.argv[2])
 WANTED = sys.argv[3:]
 PASSWORD = os.environ["PW"].encode()
 AUTH, COMMAND, RESPONSE = 3, 2, 0
-BY_NAME_ONLY = ("ban", "big_packet")
+BY_NAME_ONLY = ("ban", "big_packet", "password_change")
 
 
 def shown(data, limit=90):
@@ -38,8 +40,12 @@ class Rcon:
         self.buffer = b""
 
     def send(self, packet_id, packet_type, body):
+        """Sends one packet. A connection the server has closed is printed, not raised."""
         payload = struct.pack("<ii", packet_id, packet_type) + body + b"\0\0"
-        self.socket.sendall(struct.pack("<i", len(payload)) + payload)
+        try:
+            self.socket.sendall(struct.pack("<i", len(payload)) + payload)
+        except OSError as error:
+            print(f"   connection error: {error}")
 
     def packets(self, wait=1.0, quiet=False, first=False):
         """Every packet that arrives within `wait` seconds, as (id, type, body).
@@ -72,8 +78,14 @@ class Rcon:
         return out
 
     def auth(self, password=PASSWORD, quiet=False):
+        """Sends `password` and returns the reply packets.
+        Ends the run when the server refuses `PW`: every probe would send it again,
+        and the fifth wrong password bans this address."""
         self.send(1, AUTH, password)
-        return self.packets(quiet=quiet)
+        packets = self.packets(quiet=quiet)
+        if password == PASSWORD and any(packet_id == -1 for packet_id, _, _ in packets):
+            sys.exit("the server refused PW. Stopped, because every wrong password counts toward a ban.")
+        return packets
 
     def command(self, packet_id, text, wait=1.0, quiet=False):
         self.send(packet_id, COMMAND, text)
@@ -146,7 +158,9 @@ def long_output():
     for packet_id, packet_type, body in packets:
         print(f"   <- id {packet_id} type {packet_type} body {len(body)} bytes, ends {body[-40:]!r}")
     text = b"".join(body for packet_id, _, body in packets if packet_id == 20)
-    print(f"   {len(text)} bytes in all, last line {text.rstrip().splitlines()[-1]!r}")
+    # CS2 can answer under the marker's id, and then no text has the command's id.
+    last_line = (text.rstrip().splitlines() or [b""])[-1]
+    print(f"   {len(text)} bytes in all, last line {last_line!r}")
 
 
 @probe
@@ -250,18 +264,25 @@ def rcon_rate():
 @probe
 def password_change():
     """rcon_password set to the same value, then to another one and back"""
+    # Quoted, because `;`, `//` and a byte above 127 split an unquoted value.
+    old = b'rcon_password "' + PASSWORD + b'"'
     rcon = Rcon()
     rcon.auth(quiet=True)
     print("  the same value, then a command")
-    rcon.command(90, b"rcon_password " + PASSWORD)
+    rcon.command(90, old)
     rcon.command(91, b"echo after")
     print("  another value, then a command on the same connection")
     rcon.command(92, b"rcon_password gcon-probe-temporary")
     rcon.command(93, b"echo after")
     print("  a new connection with the new value, which sets the old one again")
-    rcon = Rcon()
+    try:
+        rcon = Rcon()
+    except OSError as error:
+        print(f"   connect failed: {error}")
+        print("   the server may still have the rcon_password gcon-probe-temporary. Set the old one on its console")
+        return
     rcon.auth(b"gcon-probe-temporary")
-    rcon.command(94, b"rcon_password " + PASSWORD, quiet=True)
+    rcon.command(94, old, quiet=True)
 
 
 @probe
