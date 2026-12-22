@@ -90,7 +90,7 @@ The verified Quake 2 servers are id's 3.20 for Linux and Yamagi Quake II 8.50.
 The verified QuakeWorld servers are id's `qwsv` 2.30 and MVDSV 1.11.
 MVDSV ran once with `sv_crypt_rcon 0` for `Game::QuakeWorld` and once with its defaults for `Game::QuakeWorldMvdsv`.
 No player was on the Quake 2 and QuakeWorld servers, so their player lines are still read from source only.
-The verified GoldSrc server is Valve's HLDS for Linux, build 10211, with each of the five games.
+The verified GoldSrc servers are Valve's HLDS for Linux, build 10211, with each of the five games, and ReHLDS 3.15.0.896 and Valve's older build 8684 with Counter-Strike 1.6.
 Its status query was read with five Condition Zero bots on the server, and it also answers with `sv_lan 1`.
 The verified Source servers are Valve's Half-Life 2: Deathmatch and Counter-Strike: Source dedicated servers for Linux, builds 11345306 and 11345315.
 No player was on them, so the player list of a Source status query is still unverified.
@@ -160,6 +160,7 @@ A Quake-family password must be printable ASCII without a space, `"`, `//` or `/
 A GoldSrc password cannot hold `"`, a line break or NUL.
 
 A GoldSrc server bans an address for good after a few wrong passwords in a row, 5 in 30 seconds by ReHLDS's source.
+In the lab ReHLDS and Valve's HLDS answered six and banned on the seventh.
 ReHLDS and Valve's HLDS count them per address and port, and the ban then covers the whole address.
 gcon uses a new local port for each exchange, so gcon alone does not reach that limit.
 A NAT may keep one port.
@@ -171,9 +172,8 @@ Valve's HLDS writes every `rcon` line to its console, password included.
 
 A GoldSrc command costs two packets and status up to four.
 A GoldSrc status query has 2 seconds for all of them and is not repeated.
-ReHLDS drops packets above 180 per minute per address, so the gap is 1500 ms.
+ReHLDS and Valve's HLDS drop packets above 180 per minute per address, so the gap is 1500 ms.
 Two programs on one address share that budget.
-Valve's HLDS also drops part of a burst, by a rule that was not worked out.
 
 `//` outside quotes cuts a GoldSrc command too.
 Output of an alias or `exec` does not come back.
