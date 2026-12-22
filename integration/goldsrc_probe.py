@@ -4,11 +4,12 @@
 
 They are the source of the facts marked `lab` in docs/goldsrc.md.
 Run them only against a server of your own: `ban` sends wrong passwords
-until the server bans this address, and `flood` runs into its rate limit.
+until the server bans this address, and `flood` and `rate` run into its rate
+limit. After `rate` the server ignores this address for up to a minute.
 
 usage: PW=<rcon_password> python3 goldsrc_probe.py <host> <port> [probe ...]
 
-Without a probe name every probe but `ban` runs. `ban` runs only by name.
+Without a probe name every probe but `ban` and `rate` runs. Those two run only by name.
 """
 import os
 import socket
@@ -66,9 +67,9 @@ class Socket:
 
 
 def probe(function):
-    """Runs `function` now if its name was asked for, or by default if it is not `ban`."""
+    """Runs `function` now if its name was asked for, or by default if it is not `ban` or `rate`."""
     name = function.__name__
-    if name in WANTED or (not WANTED and name != "ban"):
+    if name in WANTED or (not WANTED and name not in ("ban", "rate")):
         print(f"\n=== {name}: {function.__doc__}")
         function()
     return function
@@ -171,6 +172,24 @@ def flood():
     other = Socket()
     other.send(OOB + b"challenge rcon\n")
     print("  a new socket right after:", len(other.recv(1.0, quiet=True)), "answer")
+
+
+@probe
+def rate():
+    """260 challenge requests 40 ms apart, then one every 5 s until the server answers again"""
+    start, this, answers = time.time(), Socket(), 0
+    for _ in range(260):
+        this.send(OOB + b"challenge rcon\n")
+        answers += len(this.recv(0.04, quiet=True))
+    print(f"  answers: {answers} of 260")
+    for _ in range(16):
+        time.sleep(5)
+        other = Socket()
+        other.send(OOB + b"challenge rcon\n")
+        if other.recv(0.3, quiet=True):
+            print(f"  answered again {time.time() - start:.0f} s after the first request")
+            return
+    print("  no answer within 80 s")
 
 
 @probe
