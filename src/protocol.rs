@@ -69,10 +69,12 @@ impl Request {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reply {
     Text(String),
-    /// The server rejected the password. The client latches.
+    /// The server rejected the password for good. The client latches.
     BadPassword,
     /// The server refused for a reason that can end without a new client:
-    /// no password set, a ban, a missing privilege. `Error::Auth`, no latch.
+    /// no password set, a ban, a missing privilege, or a rejection that the server
+    /// also gives for causes that pass, as a QuakeWorld server does.
+    /// `Error::Auth`, no latch.
     #[cfg(any(feature = "quake", feature = "goldsrc", feature = "source"))]
     Refused,
 }

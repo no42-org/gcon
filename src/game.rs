@@ -48,6 +48,8 @@ pub enum Game {
     /// A QuakeWorld server running MVDSV with `sv_crypt_rcon 1`, its default.
     /// The password is sent as a time-stamped SHA-1 digest, never in the clear.
     /// The server refuses a clock more than 60 s off like a wrong password.
+    /// It does the same to a command above 5 per second from all senders together.
+    /// A refused command is `Error::Auth`, and the next one asks the server again.
     /// A command with a word that starts with `"` or `//`, with `ÿ`, or with more
     /// than 78 words is `Error::Invalid`: the server would refuse it the same way.
     /// Use [`Game::QuakeWorld`] for MVDSV with `sv_crypt_rcon 0`.

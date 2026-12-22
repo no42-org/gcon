@@ -19,8 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The command and password as the game's bytes, or why they cannot be sent.
 /// Checks the command, then the password, then the datagram length.
 /// A dialect with a hashed password refuses a command the server would hash
-/// differently: it answers a digest that does not match like a wrong password,
-/// which would latch the client.
+/// differently. It answers a digest that does not match like a wrong password.
 pub(crate) fn request(d: &Dialect, password: &str, command: &str) -> Result<Request, Error> {
     let command = encode_command(command)?;
     if matches!(d.password_form, PasswordForm::MvdsvDigest) && !packet::mvdsv_hashes(&command) {
@@ -48,7 +47,7 @@ fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
 
 /// The password as the game's bytes. `Auth` if it is empty.
 /// Only a password the server reads back unchanged is sent, because a changed one
-/// would be rejected and latch the client. The server splits its arguments at
+/// would be rejected. The server splits its arguments at
 /// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
 /// 127 into `.` while reading the packet, and `%` where the dialect says so.
 fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
@@ -111,11 +110,12 @@ pub(crate) async fn command(
     })
 }
 
-/// The reply text, with the two fixed password rejections told apart.
+/// The reply text, with the fixed password rejections told apart:
+/// `BadPassword` for one that stays, `Refused` for one that can pass.
 fn classify(d: &Dialect, text: String) -> Reply {
-    if text == d.bad_password {
+    if text == d.bad_password && d.bad_password_latches {
         Reply::BadPassword
-    } else if d.no_password == Some(text.as_str()) {
+    } else if text == d.bad_password || d.no_password == Some(text.as_str()) {
         Reply::Refused
     } else {
         Reply::Text(text)
@@ -292,10 +292,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn quakeworld_bad_password_ends_in_nul() {
+    async fn quakeworld_bad_password_is_refused_and_ends_in_nul() {
         assert_eq!(
             single(&QUAKEWORLD, b"\xff\xff\xff\xffnBad rcon_password.\n\0").await,
-            Ok(Reply::BadPassword)
+            Ok(Reply::Refused)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mvdsv_bad_password_is_refused() {
+        assert_eq!(
+            single(&MVDSV, b"\xff\xff\xff\xffnBad rcon_password.\n\0").await,
+            Ok(Reply::Refused)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quakeworld_bad_password_words_inside_output() {
+        assert_eq!(
+            single(
+                &QUAKEWORLD,
+                b"\xff\xff\xff\xffnranger: Bad rcon_password.\n\0"
+            )
+            .await,
+            Ok(Reply::Text("ranger: Bad rcon_password.\n".into()))
         );
     }
 
