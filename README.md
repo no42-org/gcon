@@ -148,8 +148,9 @@ Valve's HLDS writes every `rcon` line to its console, password included.
 
 A GoldSrc command costs two packets and status up to four.
 A GoldSrc status query has 2 seconds for all of them and is not repeated.
-The server drops packets above 180 per minute per address, so the gap is 1500 ms.
+ReHLDS drops packets above 180 per minute per address, so the gap is 1500 ms.
 Two programs on one address share that budget.
+Valve's HLDS also drops part of a burst, by a rule that was not worked out.
 
 `//` outside quotes cuts a GoldSrc command too.
 Output of an alias or `exec` does not come back.

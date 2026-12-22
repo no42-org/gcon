@@ -175,7 +175,7 @@ def flood():
 
 @probe
 def ban():
-    """wrong passwords 1 s apart until the answer changes: on one socket, then on a new socket each"""
+    """wrong passwords 2 s apart until the answer changes: on a new socket each, then on one socket"""
     for label, shared in (("a new socket each", None), ("one socket", Socket())):
         print(f"  {label}")
         for attempt in range(1, 9):
