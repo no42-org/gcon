@@ -149,5 +149,6 @@ async fn wrong_password_is_auth() {
     let client = client_with("wrong").await;
     assert_eq!(client.command("echo x").await, Err(Error::Auth));
     // The second call is answered by the latch, without sending.
+    // A QuakeWorld client does not latch, so there the server answers again.
     assert_eq!(client.command("echo x").await, Err(Error::Auth));
 }

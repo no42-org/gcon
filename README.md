@@ -121,7 +121,9 @@ Elite Force, Soldier of Fortune 2 and Medal of Honor get the same strict rule, b
 There a name with a space, `"`, `;`, `$`, `//` or `/*` is refused, so address that player by client number.
 
 Quake 2 and QuakeWorld cannot tell a missing server password from a wrong one.
-Both return `Error::Auth`, and the client then sends no more commands.
+Both return `Error::Auth`.
+A Quake 2 client then sends no more commands.
+For a QuakeWorld client the next command asks the server again, see the latch below.
 `status` still works.
 
 MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
@@ -136,8 +138,10 @@ MVDSV answers each of them as it answers a wrong password.
 
 The password latch never clears.
 Make a new `Client` once the password is fixed.
+A QuakeWorld client is the exception and has no latch.
+A rejected password is `Error::Auth` there, and the next command asks the server again.
 Output that looks like the server's rejection line also sets the latch, because the protocol cannot tell the two apart.
-For the Quake family that is a reply whose whole text is the line.
+For the Quake family, QuakeWorld excepted, that is a reply whose whole text is the line.
 For GoldSrc it is a reply whose first datagram starts with the line `Bad rcon_password.`.
 Source answers the password apart from any output, so output never latches there.
 Replies carry no proof of origin, so someone who can forge the server's address can set the latch, fake a status or fake a line in `Client::events`.
@@ -148,6 +152,10 @@ Medal of Honor Allied Assault also gets 1000 ms, because it is untested.
 id's Quake 3 1.32b and old ioquake3 builds drop an rcon command that follows any other within 500 ms, whoever sent it.
 One client stays clear of that, but two programs that send to one such server at the same moment can lose a command, which shows as a timeout.
 The gap is 600 ms for Quake 2 and QuakeWorld.
+MVDSV answers 5 rcon requests per second from all senders together, and a request with a wrong password counts.
+One client sends at most 2 in a second, so three or more programs that send to one server can pass the limit.
+A command above it fails with `Error::Auth` although the password is right.
+Send it again a second later.
 Source commands are 100 ms apart, and Source status queries 1500 ms.
 A call can wait for the gap before it sends.
 

@@ -49,6 +49,10 @@ pub(crate) struct Dialect {
     pub player_line: PlayerLine,
     /// The whole reply text for a rejected password.
     pub bad_password: &'static str,
+    /// Whether that reply ends the password for the life of the client.
+    /// False where the server sends the same text for causes that pass:
+    /// MVDSV sends it above its rcon limit and for a clock too far off.
+    pub bad_password_latches: bool,
     /// The whole reply text when the server has no password set, if it says so.
     pub no_password: Option<&'static str>,
     pub password_form: PasswordForm,
@@ -69,6 +73,7 @@ pub(crate) static QUAKE3: Dialect = Dialect {
     max_players_key: "sv_maxclients",
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rconpassword.\n",
+    bad_password_latches: true,
     no_password: Some("No rconpassword set on the server.\n"),
     password_form: PasswordForm::Plain,
     max_line_len: 1023,
@@ -106,6 +111,7 @@ pub(crate) static QUAKE2: Dialect = Dialect {
     max_players_key: "maxclients",
     player_line: PlayerLine::ScorePingName,
     bad_password: "Bad rcon_password.\n",
+    bad_password_latches: true,
     no_password: None,
     password_form: PasswordForm::Plain,
     max_line_len: 1023,
@@ -113,7 +119,9 @@ pub(crate) static QUAKE2: Dialect = Dialect {
     rewrites_percent: false,
 };
 
+/// Covers id's `qwsv` and MVDSV with `sv_crypt_rcon 0`, which the client cannot tell apart.
 pub(crate) static QUAKEWORLD: Dialect = Dialect {
+    bad_password_latches: false,
     reply_header: b"\xff\xff\xff\xffn",
     status_header: b"\xff\xff\xff\xffn",
     map_key: "map",

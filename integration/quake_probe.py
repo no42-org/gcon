@@ -4,11 +4,12 @@
 
 They are the source of the facts marked `lab` in docs/quake-dialects.md.
 Run them only against a server of your own: `flood` runs into its rate limit,
+`rconlim` makes an MVDSV server refuse every rcon sender for a second,
 and `no_password` clears the rcon password until the server restarts.
 
 usage: PW=<rcon password> python3 quake_probe.py <quake3|quake2|quakeworld> <host> <port> [probe ...]
 
-Without a probe name every probe but `no_password` runs. `no_password` runs only by name.
+Without a probe name every probe but `no_password` and `rconlim` runs. Those two run only by name.
 """
 import hashlib
 import os
@@ -60,10 +61,47 @@ def rcon(command, password=PASSWORD, **kwargs):
     return exchange(b"rcon " + password + b" " + command, **kwargs)
 
 
+def hashed(command, at, digest_case=str.upper):
+    """The request MVDSV takes with sv_crypt_rcon 1, for `command` sent at the Unix time `at`."""
+    # Eight bytes of time, low byte first, each as two hex digits.
+    stamp = struct.pack("<q", int(at)).hex().upper().encode()
+    text = b"rcon " + PASSWORD + stamp + b" " + b"".join(word + b" " for word in command.split())
+    digest = digest_case(hashlib.sha1(text).hexdigest()).encode()
+    return b"rcon " + digest + stamp + b" " + command
+
+
+def burst(requests, wait=0.5):
+    """Sends `requests` back to back, each from a new socket.
+
+    Returns the first datagram each one got within `wait` seconds of the last send,
+    in send order, or None.
+    """
+    socks = []
+    for request in requests:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect((HOST, PORT))
+        socks.append(sock)
+    start = time.time()
+    for sock, request in zip(socks, requests):
+        sock.send(OOB + request)
+    end = time.time()
+    print(f"  {len(requests)} requests sent within {(end - start) * 1000:.1f} ms")
+    replies = []
+    for sock in socks:
+        sock.settimeout(max(end + wait - time.time(), 0.001))
+        try:
+            replies.append(sock.recv(65535))
+        except OSError:
+            # No answer in time, or the port is closed.
+            replies.append(None)
+        sock.close()
+    return replies
+
+
 def probe(function):
-    """Runs `function` now if its name was asked for, or by default if it is not `no_password`."""
+    """Runs `function` now if its name was asked for, or by default if it is not `no_password` or `rconlim`."""
     name = function.__name__
-    if name in WANTED or (not WANTED and name != "no_password"):
+    if name in WANTED or (not WANTED and name not in ("no_password", "rconlim")):
         print(f"\n=== {name}: {function.__doc__}")
         function()
     return function
@@ -170,13 +208,6 @@ def no_password():
 @probe
 def crypt_rcon():
     """MVDSV with sv_crypt_rcon 1: the plain password, its SHA-1 form, a lower-case digest, a stale time, odd commands"""
-    def hashed(command, at, digest_case=str.upper):
-        # Eight bytes of time, low byte first, each as two hex digits.
-        stamp = struct.pack("<q", int(at)).hex().upper().encode()
-        text = b"rcon " + PASSWORD + stamp + b" " + b"".join(word + b" " for word in command.split())
-        digest = digest_case(hashlib.sha1(text).hexdigest()).encode()
-        return b"rcon " + digest + stamp + b" " + command
-
     print("  plain password")
     rcon(b"echo gcon")
     time.sleep(1.1)
@@ -203,3 +234,45 @@ def crypt_rcon():
     ):
         exchange(hashed(command, time.time()))
         time.sleep(0.3)
+
+
+@probe
+def rconlim():
+    """MVDSV's sv_rconlim: 8 requests at once, one after a pause, then 3 wrong passwords before 3 right ones. Other senders are refused for a second"""
+    def outcome(reply):
+        if reply is None:
+            return "silent"
+        if b"Bad rcon_password" in reply:
+            return "refused"
+        return "ran" if b"gcon" in reply else f"other {shown(reply, 40)}"
+
+    def report(labels, replies):
+        outcomes = [outcome(reply) for reply in replies]
+        for number, (label, result) in enumerate(zip(labels, outcomes), 1):
+            print(f"   {number}: {label} password, {result}")
+        print("  " + ", ".join(f"{name} {outcomes.count(name)}" for name in ("ran", "refused", "silent")))
+        return outcomes
+
+    plain = b"rcon " + PASSWORD + b" echo gcon"
+    wrong = b"rcon wrong-password echo gcon"
+
+    # MVDSV counts per window of one second, which the first request after it starts.
+    # Each pause lets the window end.
+    time.sleep(1.2)
+    use_hash = outcome(burst([plain])[0]) == "refused"
+    print("  form of the right password:", "hashed" if use_hash else "plain")
+
+    def right():
+        return hashed(b"echo gcon", time.time()) if use_hash else plain
+
+    time.sleep(1.2)
+    print("  8 requests with the right password")
+    if "ran" not in report(["right"] * 8, burst([right() for _ in range(8)])):
+        print("  nothing ran in either form: check PW, the port and the clock")
+        return
+    time.sleep(1.2)
+    print("  1 request after the pause")
+    report(["right"], burst([right()]))
+    time.sleep(1.2)
+    print("  3 requests with a wrong password, then 3 with the right one")
+    report(["wrong"] * 3 + ["right"] * 3, burst([wrong] * 3 + [right() for _ in range(3)]))

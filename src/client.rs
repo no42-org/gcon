@@ -175,10 +175,13 @@ impl Client {
     /// Quake-family or GoldSrc server without a password does not latch.
     /// Neither does a Source server that closes the connection right after the password,
     /// as it does for a banned address.
+    /// Neither does a QuakeWorld server that rejects the password: MVDSV gives the same
+    /// answer to a command above its rcon limit, which all senders to the server share,
+    /// and to a clock that is more than 60 seconds off.
     /// The next command asks the server again.
     /// Output that looks like the server's rejection line also latches,
     /// because the protocol cannot tell the two apart.
-    /// For the Quake family that is a reply whose whole text is the line.
+    /// For the Quake family, QuakeWorld excepted, that is a reply whose whole text is the line.
     /// For GoldSrc it is a reply whose first datagram starts with the line
     /// `Bad rcon_password.`. Such a rejection counts even if the reply then
     /// times out or holds a broken datagram.
@@ -836,6 +839,40 @@ mod tests {
         assert_eq!(result, Err(Error::Auth));
         let (result, _) = answered(&client, &mut server, "b", &print("ok\n")).await;
         assert_eq!(result, Ok("ok\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quakeworld_refusal_does_not_latch() {
+        for game in [Game::QuakeWorld, Game::QuakeWorldMvdsv] {
+            let (client, mut server) = client(game);
+            let refusal = b"\xff\xff\xff\xffnBad rcon_password.\n\0";
+            let (result, _) = answered(&client, &mut server, "a", refusal).await;
+            assert_eq!(result, Err(Error::Auth));
+            assert!(!client.latched.load(Ordering::Relaxed));
+            let ok = b"\xff\xff\xff\xffnok\n\0";
+            let (result, _) = answered(&client, &mut server, "b", ok).await;
+            assert_eq!(result, Ok("ok\n".into()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quakeworld_call_queued_behind_a_refusal_is_sent() {
+        let (client, mut server) = client(Game::QuakeWorld);
+        let mut calls = spawn_all(&client, &["a", "b"]).into_iter();
+        let refusal = b"\xff\xff\xff\xffnBad rcon_password.\n\0";
+        server.request().await.reply(refusal);
+        assert_eq!(calls.next().unwrap().await.unwrap(), Err(Error::Auth));
+        server.request().await.reply(b"\xff\xff\xff\xffnb\n\0");
+        assert_eq!(calls.next().unwrap().await.unwrap(), Ok("b\n".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quake2_rejected_password_latches() {
+        let (client, mut server) = client(Game::Quake2);
+        let (result, _) = answered(&client, &mut server, "a", &print("Bad rcon_password.\n")).await;
+        assert_eq!(result, Err(Error::Auth));
+        assert_eq!(client.command("b").await, Err(Error::Auth));
+        assert!(server.try_request().is_none());
     }
 
     #[tokio::test(start_paused = true)]
