@@ -1,8 +1,9 @@
 # GoldSrc family
 
 Half-Life 1, Counter-Strike 1.6, Condition Zero, Day of Defeat, Team Fortress Classic and other GoldSrc mods.
-Every fact below was read in source and quotes its file and function, or is marked `unverified`.
+Every fact below was read in source and quotes its file and function, was probed on a real server, or is marked `unverified`.
 State `source` means the file was read while writing this page.
+State `lab` means the fact was probed on Valve's own HLDS.
 State `unverified` means no source was read. The client accepts every variant of such a fact, or fails closed.
 
 ## Where the facts come from
@@ -11,44 +12,51 @@ State `unverified` means no source was read. The client accepts every variant of
   Paths are relative to `rehlds/` in `github.com/rehlds/ReHLDS`.
   Files read: `engine/sv_main.cpp`, `engine/net_ws.cpp`, `engine/cmd.cpp`, `engine/common.cpp`, `engine/ipratelimit.cpp`, `engine/sv_steam3.cpp`.
 - ReHLDS mirrors Valve's HLDS up to build 8684.
-  Valve's current anniversary build is closed source and was not checked.
+  Valve's current anniversary build is closed source.
   Where ReHLDS and Valve's HLDS differ, the facts say so.
-- A2S behaviour comes from the Valve Developer Wiki page "Server queries", not from source.
+- `integration/goldsrc_probe.py`, run on 2026-12-22 against Valve's HLDS for Linux, build 10211 of 2024-10-08, protocol 48.
+  The server came from Steam app 90.
+  The probes ran against Counter-Strike 1.6 (1.1.2.7), and the status probes also against Half-Life (1.1.2.2) and Condition Zero (1.0.0.3).
+  These are the `lab` facts.
+- A2S formats come from the Valve Developer Wiki page "Server queries", not from source, and were probed on the same server.
   The Steam library answers A2S, and it is closed source.
 
-Two facts differ from what one might expect:
+Two facts differ from what one might expect, and Valve's build differs from ReHLDS in both:
 
-- A stale challenge gets two datagrams and runs nothing.
-  First the reject packet, `FF FF FF FF 39` + text + one NUL, then the print `Bad rcon_password.\nBad challenge.\n`.
-- An `rcon` datagram is dropped without a reply when it is 516 bytes or longer, not 512.
-  The longest accepted datagram is 515 bytes.
+- A stale challenge runs nothing.
+  ReHLDS answers with two datagrams: first the reject packet, `FF FF FF FF 39` + text + one NUL, then the print `Bad rcon_password.\nBad challenge.\n`.
+  Valve's build 10211 sent only the reject packet.
+- An `rcon` datagram that is too long is dropped without a reply, and the limit is not 512.
+  ReHLDS accepts up to 515 bytes.
+  Valve's build 10211 accepts 514 and drops 515.
+  gcon keeps to 514.
 
 ## RCON
 
 | Field | Value | Source | State |
 |---|---|---|---|
 | default port | UDP 27015, for RCON and A2S | `engine/net_ws.cpp`, cvar `port` | source |
-| challenge request | `FF FF FF FF` + `challenge rcon\n` | `SVC_ServiceChallenge` in `engine/sv_main.cpp`, needs exactly two tokens | source |
-| challenge reply | `FF FF FF FF` + `challenge rcon <decimal>\n` + one NUL, no type byte, the number fits in `u32` | `SVC_ServiceChallenge` | source |
-| challenge binding | the source IP only, the port does not matter | `SV_CheckChallenge` in `engine/sv_main.cpp`, `NET_CompareBaseAdr` in `engine/net_ws.cpp` | source |
-| command | `FF FF FF FF` + `rcon <challenge> "<password>" <command>` | `SV_Rcon` in `engine/sv_main.cpp` | source |
-| command handling | the raw rest of the line runs through `Cmd_ExecuteString`, quotes group and are kept, `;` does not split, `//` outside quotes starts a comment, a line break ends the command | `SV_Rcon`, `Cmd_ExecuteString` and `Cmd_TokenizeString` in `engine/cmd.cpp`, `COM_Parse` in `engine/common.cpp` | source |
+| challenge request | `FF FF FF FF` + `challenge rcon\n` | `SVC_ServiceChallenge` in `engine/sv_main.cpp`, needs exactly two tokens | source, lab |
+| challenge reply | `FF FF FF FF` + `challenge rcon <decimal>\n` + one NUL, no type byte, the number fits in `u32` | `SVC_ServiceChallenge` | source, lab |
+| challenge binding | the source IP only, the port does not matter A challenge taken on one socket worked on another, and the number was the same on both. | `SV_CheckChallenge` in `engine/sv_main.cpp`, `NET_CompareBaseAdr` in `engine/net_ws.cpp` | source, lab |
+| command | `FF FF FF FF` + `rcon <challenge> "<password>" <command>` | `SV_Rcon` in `engine/sv_main.cpp` | source, lab |
+| command handling | the raw rest of the line runs through `Cmd_ExecuteString`, quotes group and are kept, `;` does not split, `//` outside quotes starts a comment, a line break ends the command On the Valve build `echo "a;b" // c` printed `a;b`. | `SV_Rcon`, `Cmd_ExecuteString` and `Cmd_TokenizeString` in `engine/cmd.cpp`, `COM_Parse` in `engine/common.cpp` | source, lab |
 | alias and `exec` output | not returned, it goes to the server console | `Cmd_ExecuteString` in `engine/cmd.cpp` queues them for a later frame, after the redirect has ended | source |
 | password | sent quoted, cannot hold `"`, compared case-sensitively | `SV_Rcon_Validate` in `engine/sv_main.cpp`, `Q_strcmp` | source |
-| datagram limit | 515 bytes, a longer `rcon` datagram gets no reply | `SV_Rcon`, `rcon_buff[512]` | source |
-| reply datagram | `FF FF FF FF 6C` + text + two NULs, one per flush of a 1400-byte buffer, no end marker, every command sends at least one, possibly with empty text | `SV_FlushRedirect`, `SV_EndRedirect` in `engine/sv_main.cpp` | source |
-| split datagram | `FE FF FF FF`, id as i32 LE, one byte `index << 4 \| total`, then the fragment, at most 15 fragments, joined they form a normal datagram | `NET_SendLong` in `engine/net_ws.cpp` | source |
+| datagram limit | 515 bytes on ReHLDS, 514 bytes on Valve's build 10211, a longer `rcon` datagram gets no reply | `SV_Rcon`, `rcon_buff[512]` | source, lab |
+| reply datagram | `FF FF FF FF 6C` + text + two NULs, one per flush of a 1400-byte buffer, no end marker, every command sends at least one, possibly with empty text | `SV_FlushRedirect`, `SV_EndRedirect` in `engine/sv_main.cpp` | source, lab |
+| split datagram | `FE FF FF FF`, id as i32 LE, one byte `index << 4 \| total`, then the fragment, at most 15 fragments, joined they form a normal datagram On the Valve build the first datagram of a `cvarlist` reply came as two fragments of 1400 and 19 bytes. | `NET_SendLong` in `engine/net_ws.cpp` | source, lab |
 | split trigger | text of 1394 to 1399 bytes makes an RCON reply split in two | `NET_SendLong`, `MAX_ROUTEABLE_PACKET` in `engine/net_ws.h` | source |
-| wrong password | text `Bad rcon_password.\n` | `SV_Rcon` | source |
+| wrong password | text `Bad rcon_password.\n` | `SV_Rcon` | source, lab |
 | no server password | text `Bad rcon_password.\nNo password set for this server.\n` | `SV_Rcon` | source |
 | address not on the `rcon_adduser` list | text `Bad rcon_password.\nNo privilege.\n`, and the server bans the address | `SV_Rcon`, `SV_Rcon_Validate` | source |
-| stale or unknown challenge | first `FF FF FF FF 39` + text + one NUL, then the print `Bad rcon_password.\nBad challenge.\n`, nothing runs, no failure is counted | `SV_CheckChallenge`, `SV_RejectConnection`, `SV_Rcon_Validate` and `SV_Rcon` in `engine/sv_main.cpp` | source |
-| banned address | `FF FF FF FF 6C` + `You have been banned from this server.\n` + one NUL, as the answer to every packet, the challenge request and A2S included | `SV_SendBan`, `SV_ReadPackets` in `engine/sv_main.cpp` | source |
-| ban rule | 5 wrong passwords within 30 s from one IP and port, `sv_rcon_minfailures` and `sv_rcon_minfailuretime`, the ban is `addip 0`, permanent until `removeip` or a restart, only a valid challenge with a wrong password counts | `SV_AddFailedRcon`, `SV_CheckRconFailure` in `engine/sv_main.cpp`, `NET_CompareAdr` in `engine/net_ws.cpp` compares the port | source |
-| rate limit | 180 packets per 60 s window per IP, `max_queries_sec 3` and `max_queries_window 60`, all connectionless packet kinds together, above it packets are dropped and nothing is banned | `CIPRateLimit::CheckIP` in `engine/ipratelimit.cpp`, called from `SV_ReadPackets` | source |
-| server log | the server writes every rcon line to its log, password included, unless `sv_rcon_condebug` is 0 on ReHLDS, which defaults to 1 | `SV_Rcon`, `Log_Printf`, cvar `sv_rcon_condebug` | source |
+| stale or unknown challenge | first `FF FF FF FF 39` + text + one NUL, then on ReHLDS the print `Bad rcon_password.\nBad challenge.\n`, nothing runs, no failure is counted. Valve's build 10211 sent the reject packet `FF FF FF FF 39` + `Bad challenge.\n` + one NUL and no print. | `SV_CheckChallenge`, `SV_RejectConnection`, `SV_Rcon_Validate` and `SV_Rcon` in `engine/sv_main.cpp` | source, lab |
+| banned address | `FF FF FF FF 6C` + `You have been banned from this server.\n` + one NUL, as the answer to every packet, the challenge request and A2S included A banned address got this answer to its challenge request too. | `SV_SendBan`, `SV_ReadPackets` in `engine/sv_main.cpp` | source, lab |
+| ban rule | 5 wrong passwords within 30 s from one IP and port, `sv_rcon_minfailures` and `sv_rcon_minfailuretime`, the ban is `addip 0`, permanent until `removeip` or a restart, only a valid challenge with a wrong password counts On the Valve build six wrong passwords 1 s apart from one socket were answered with `Bad rcon_password.`, and the seventh with the ban. Eight from a new socket each caused no ban. After the ban every socket of the address was refused. | `SV_AddFailedRcon`, `SV_CheckRconFailure` in `engine/sv_main.cpp`, `NET_CompareAdr` in `engine/net_ws.cpp` compares the port | source, lab |
+| rate limit | 180 packets per 60 s window per IP, `max_queries_sec 3` and `max_queries_window 60`, all connectionless packet kinds together, above it packets are dropped and nothing is banned On the Valve build 107 and 92 of 250 challenge requests in one burst were answered in two runs, and a new socket got an answer right after. | `CIPRateLimit::CheckIP` in `engine/ipratelimit.cpp`, called from `SV_ReadPackets` | source, lab |
+| server log | the server writes every rcon line to its log, password included, unless `sv_rcon_condebug` is 0 on ReHLDS, which defaults to 1 The Valve build wrote `Rcon from <ip>:<port>:` and the whole `rcon` line, password included, to its console. | `SV_Rcon`, `Log_Printf`, cvar `sv_rcon_condebug` | source, lab |
 | text | player names are UTF-8, other console text is raw bytes, UTF-8 in practice | `engine/sv_main.cpp`, `engine/common.cpp` | source |
-| Valve anniversary build | all of the above | none | unverified |
+| Valve's build 10211 | the rows with state `lab` were probed on it, the other rows were not | `integration/goldsrc_probe.py` | lab |
 
 ## A2S
 
@@ -58,18 +66,18 @@ The formats below come from the wiki.
 
 | Field | Value | Source | State |
 |---|---|---|---|
-| info request | `FF FF FF FF 54` + `Source Engine Query` + NUL, then the 4 challenge bytes if the server asked for one | wiki | unverified |
-| players request | `FF FF FF FF 55` + 4 challenge bytes, `FF FF FF FF` asks for a challenge | wiki | unverified |
-| challenge reply | `FF FF FF FF 41` + 4 bytes, may answer any request | wiki | unverified |
-| info reply, new | `FF FF FF FF 49`, protocol u8, name, map, folder, game (NUL-terminated), app id i16, players u8, max players u8, more fields | wiki | unverified |
-| info reply, old | `FF FF FF FF 6D`, address, name, map, folder, game (strings), players u8, max players u8, more fields | wiki | unverified |
-| players reply | `FF FF FF FF 44`, count u8, then per player index u8, name, score i32 LE, duration f32 LE | wiki | unverified |
+| info request | `FF FF FF FF 54` + `Source Engine Query` + NUL, then the 4 challenge bytes if the server asked for one | wiki | lab |
+| players request | `FF FF FF FF 55` + 4 challenge bytes, `FF FF FF FF` asks for a challenge | wiki | lab |
+| challenge reply | `FF FF FF FF 41` + 4 bytes, may answer any request | wiki | lab |
+| info reply, new | `FF FF FF FF 49`, protocol u8, name, map, folder, game (NUL-terminated), app id i16, players u8, max players u8, more fields The Valve build sent protocol 48 and the app ids 10, 70, 80, 30 and 20 for Counter-Strike, Half-Life, Condition Zero, Day of Defeat and Team Fortress Classic. | wiki | lab |
+| info reply, old | `FF FF FF FF 6D`, address, name, map, folder, game (strings), players u8, max players u8, more fields. The Valve build did not send it. | wiki | unverified |
+| players reply | `FF FF FF FF 44`, count u8, then per player index u8, name, score i32 LE, duration f32 LE Five Condition Zero bots came as five entries, each with index 0. | wiki | lab |
 | A2S answered by the Steam library | queries go to the game port | `engine/sv_steam3.cpp`, query port `0xFFFF` | source |
-| challenge on the info request | whether a current server asks for one | none | unverified |
-| info reply version | whether a server sends the new reply, the old one or both | none | unverified |
-| `sv_lan 1` without a Steam connection | whether A2S still answers | none | unverified |
+| challenge on the info request | the Valve build asked for one every time, with `FF FF FF FF 41` + 4 bytes, and answered the repeated request | `integration/goldsrc_probe.py` | lab |
+| info reply version | the Valve build sent only the new reply | `integration/goldsrc_probe.py` | lab |
+| `sv_lan 1` | the Valve build still answered the info and players requests with `+sv_lan 1` | `integration/goldsrc_probe.py` | lab |
 
-The client accepts every variant of the unverified A2S facts.
+The client accepts every variant of the A2S facts, also those now probed, because other builds may differ.
 
 ## Decisions
 
@@ -79,7 +87,7 @@ These follow from the facts.
 |---|---|
 | A fresh challenge before every command, on the command's socket | the challenge binds the source IP, so a new socket works, and a command costs two packets |
 | A reject packet is `Error::Protocol` | with a fresh challenge it cannot happen in normal use, and nothing ran |
-| A rejected password latches the client, though gcon alone does not reach the ban rule on ReHLDS | gcon opens a new local port for each exchange and ReHLDS counts per port, but Valve's closed build was not checked and a NAT may keep one port |
+| A rejected password latches the client, though gcon alone does not reach the ban rule | gcon opens a new local port for each exchange, and ReHLDS and Valve's build 10211 count per port, but a NAT may keep one port, and the ban then covers the whole address |
 | A repeated challenge reply is skipped, in a command reply and in a status step, and a different second challenge in one status step is `Error::Protocol` | a duplicated datagram must not hide a rejection or drop collected text |
 | One deadline for the whole command exchange, counted from the challenge request | a server that is loading a map answers neither packet |
 | Status is one exchange of up to four packets on one socket | info, then players, each possibly repeated with a challenge, ends 2 s after its first send, which leaves 500 ms for each of the four round trips, and a silent server is not asked again |
@@ -113,7 +121,44 @@ The cost: a command whose own output starts with the line `Bad rcon_password.` i
 
 ## State of the games
 
-All six GoldSrc games are `source-checked`.
-No GoldSrc server was run in a container, because HLDS is Valve content for i386 only and its download is flaky.
-`make hlds` runs the real-server test against a server you start yourself.
-Until that test has run, the games stay `source-checked`.
+Half-Life, Counter-Strike 1.6, Condition Zero, Day of Defeat and Team Fortress Classic are `verified`.
+`make hlds` passes 4 of 4 against Valve's HLDS build 10211 with each of them, run on 2026-12-22.
+The test uses `Game::OtherGoldSrc` for every server, because the GoldSrc variants differ only in name.
+`status()` returned five Condition Zero bots with their names and scores.
+`Game::OtherGoldSrc` stays `source-checked` for every other mod.
+
+Not verified:
+
+- ReHLDS was read in source and not run.
+- No human player was on a server, so no name outside ASCII was seen.
+- A lost fragment or datagram of a long reply was not provoked.
+
+## Server setup for `make hlds`
+
+Valve's HLDS installs without a Steam account.
+It is a 32-bit program, so a 64-bit Debian needs `lib32gcc-s1` and `lib32stdc++6`.
+
+```sh
+steamcmd +force_install_dir ~/hlds +login anonymous +app_set_config 90 mod cstrike +app_update 90 validate +quit
+```
+
+- The first run can end before every file is there.
+  Run the line again until it prints `Success! App '90' fully installed.`.
+- `mod` is `cstrike`, `czero`, `dod` or `tfc`.
+  Half-Life itself, `valve`, comes with each of them.
+- The server stops with `Unable to initialize Steam` until `~/.steam/sdk32/steamclient.so` exists.
+  Link it to `linux32/steamclient.so` of SteamCMD.
+- The server reads its console from standard input and stops at end of file, so keep the input open:
+
+```sh
+tail -f /dev/null | ./hlds_run -game cstrike -port 27015 +maxplayers 12 +map de_dust2 +rcon_password secret
+```
+
+- Condition Zero has bots.
+  `bot_join_after_player 0`, then `bot_quota 5`, puts five on an empty server.
+
+Then run the test from the gcon checkout:
+
+```sh
+GCON_HLDS_ADDRESS=192.168.1.20:27015 GCON_HLDS_PASSWORD=secret make hlds
+```

@@ -42,11 +42,11 @@ Without a port, **`Client::new`** uses the game's default port.
 | Jedi Academy | `Game::JediAcademy` | source-checked |
 | Quake 2 | `Game::Quake2` | source-checked |
 | QuakeWorld | `Game::QuakeWorld` | source-checked |
-| Half-Life | `Game::HalfLife` | source-checked |
-| Counter-Strike 1.6 | `Game::CounterStrike16` | source-checked |
-| Condition Zero | `Game::ConditionZero` | source-checked |
-| Day of Defeat | `Game::DayOfDefeat` | source-checked |
-| Team Fortress Classic | `Game::TeamFortressClassic` | source-checked |
+| Half-Life | `Game::HalfLife` | verified |
+| Counter-Strike 1.6 | `Game::CounterStrike16` | verified |
+| Condition Zero | `Game::ConditionZero` | verified |
+| Day of Defeat | `Game::DayOfDefeat` | verified |
+| Team Fortress Classic | `Game::TeamFortressClassic` | verified |
 | Other GoldSrc games | `Game::OtherGoldSrc` | source-checked |
 | Counter-Strike: Source | `Game::CounterStrikeSource` | spec-checked |
 | Day of Defeat: Source | `Game::DayOfDefeatSource` | spec-checked |
@@ -73,18 +73,18 @@ Without a port, **`Client::new`** uses the game's default port.
 
 States:
 
-- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena and `make battleye` for Arma 2 and Arma 3.
+- **verified**: the opt-in tests pass against a real server, `make integration` for OpenArena, `make hlds` for the GoldSrc games and `make battleye` for Arma 2 and Arma 3.
 - **source-checked**: the packet format and reply strings were read in engine source. No server was run.
   The rows marked `unverified` in `docs/quake-dialects.md` were not read, for example the name, map and max-players keys.
-  For GoldSrc this covers RCON only.
-  GoldSrc `status()` follows the Valve Developer Wiki and is unverified.
-  It is unknown whether a server with `sv_lan 1` answers the status query.
+  For other GoldSrc games this covers RCON only, and their `status()` follows the Valve Developer Wiki.
 - **spec-checked**: coded from Valve's wiki, Valve's public SDK, BattlEye's protocol text, raw probes and published captures, not from engine source.
   No server was run.
 - **untested**: the values are assumed.
 
 `docs/quake-dialects.md`, `docs/goldsrc.md`, `docs/source.md` and `docs/battleye.md` list every value and where it came from.
 The verified OpenArena server is the `openarena-server` package of Debian 13, started on the map `oa_dm1`.
+The verified GoldSrc server is Valve's HLDS for Linux, build 10211, with each of the five games.
+Its status query was read with five Condition Zero bots on the server, and it also answers with `sv_lan 1`.
 The verified Arma 3 server is the Linux build 2.22.154089 with BattlEye 1.221.
 The verified Arma 2 server is Operation Arrowhead 1.64.144629 with BattlEye 1.219, run under Wine.
 Both ran without a mission and without players, and `docs/battleye.md` lists what that leaves open.
@@ -136,14 +136,15 @@ The servers also read `//` outside quotes as the start of a comment, so `say see
 A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
 A GoldSrc password cannot hold `"`, a line break or NUL.
 
-A GoldSrc server bans an address for good after 5 wrong passwords in 30 seconds.
-ReHLDS counts them per address and port.
-gcon uses a new local port for each exchange, so on ReHLDS gcon alone does not reach that limit.
-Valve's closed build is unchecked, and a NAT may keep one port.
+A GoldSrc server bans an address for good after a few wrong passwords in a row, 5 in 30 seconds by ReHLDS's source.
+ReHLDS and Valve's HLDS count them per address and port, and the ban then covers the whole address.
+gcon uses a new local port for each exchange, so gcon alone does not reach that limit.
+A NAT may keep one port.
 So gcon still sends a rejected password once and then latches.
 
 A GoldSrc server writes the RCON password to its own log.
 ReHLDS does so unless `sv_rcon_condebug` is 0, and it defaults to 1.
+Valve's HLDS writes every `rcon` line to its console, password included.
 
 A GoldSrc command costs two packets and status up to four.
 A GoldSrc status query has 2 seconds for all of them and is not repeated.
@@ -260,6 +261,7 @@ GCON_HLDS_ADDRESS=192.168.1.20:27015 GCON_HLDS_PASSWORD=secret make hlds
 ```
 
 The tests never send a wrong password, because a real server counts it toward a ban.
+`docs/goldsrc.md` shows how to start Valve's HLDS for them.
 
 Run the tests against a Source server that you start yourself.
 Set `GCON_SRCDS_ADDRESS` to its address and `GCON_SRCDS_PASSWORD` to its RCON password.
