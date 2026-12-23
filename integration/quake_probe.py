@@ -83,7 +83,7 @@ def burst(requests, wait=0.5):
     in send order, or None.
     """
     socks = []
-    for request in requests:
+    for _ in requests:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.connect((HOST, PORT))
         socks.append(sock)
@@ -170,6 +170,7 @@ def flood():
             sock.recv(65535)
             answered += 1
         except BlockingIOError:
+            # No datagram waiting: the server dropped this request, which is what the count measures.
             pass
     print(f"  answered: {answered} of 30")
 
