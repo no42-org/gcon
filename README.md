@@ -434,6 +434,7 @@ A GoldSrc or Source server counts it toward a ban, and a lockout on a BattlEye s
 - [CONTRIBUTING.md](https://github.com/no42-org/gcon/blob/main/CONTRIBUTING.md) has the commit rules, the DCO sign-off and the AI-assistance policy.
 - [SECURITY.md](https://github.com/no42-org/gcon/blob/main/SECURITY.md) says how to report a vulnerability in private.
 - [SUPPORT.md](https://github.com/no42-org/gcon/blob/main/SUPPORT.md) says where questions go.
+- [RELEASING.md](https://github.com/no42-org/gcon/blob/main/RELEASING.md) says how a release is cut and how to verify its signature.
 
 ## License
 
