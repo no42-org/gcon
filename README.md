@@ -129,6 +129,9 @@ For a QuakeWorld client the next command asks the server again, see the latch be
 MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
 Use `Game::QuakeWorldMvdsv` for an MVDSV server with `sv_crypt_rcon 1`, and `Game::QuakeWorld` for one with 0.
 `Game::QuakeWorldMvdsv` sends a SHA-1 digest of the password, the command and the time, and never the password itself.
+So this variant takes any password, also one with a space, because the password is not on the request line.
+A character outside ASCII is hashed as its Latin-1 byte, so `ö` is the byte 0xF6.
+A `server.cfg` saved as UTF-8 holds two other bytes for it, and the password does not match.
 The digest does not protect the session.
 Anyone who reads a request can send it again for 60 seconds, and can test guessed passwords against it offline.
 The server cannot be asked which setting it has, and the wrong variant fails every command as a wrong password.
@@ -165,6 +168,7 @@ Quake 2 and id's QuakeWorld server do the same, also inside quotes.
 gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
 A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
+`Game::QuakeWorldMvdsv` is the exception and takes any password of characters up to U+00FF.
 A GoldSrc password cannot hold `"`, a line break or NUL.
 
 A GoldSrc server bans an address for good after a few wrong passwords in a row, 5 in 30 seconds by ReHLDS's source.
