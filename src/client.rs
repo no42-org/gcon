@@ -78,6 +78,7 @@ impl Client {
     /// A malformed address or password is reported by the first call that needs it.
     /// A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
     /// Games on the Quake 3 engine also refuse `%`.
+    /// [`Game::QuakeWorldMvdsv`] is the exception and takes any password of characters up to U+00FF.
     /// A GoldSrc password may hold any character but `"`, a line break or a NUL.
     /// A Source password may hold any character but a NUL, up to 1010 bytes.
     /// A Source command is 1 to 510 bytes without a control character.

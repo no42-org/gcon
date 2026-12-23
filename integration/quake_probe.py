@@ -9,7 +9,10 @@ and `no_password` clears the rcon password until the server restarts.
 
 usage: PW=<rcon password> python3 quake_probe.py <quake3|quake2|quakeworld> <host> <port> [probe ...]
 
-Without a probe name every probe but `no_password` and `rconlim` runs. Those two run only by name.
+Without a probe name every probe but `no_password`, `rconlim` and `hashed_password` runs.
+Those three run only by name.
+`hashed_password` takes a PW with spaces or any byte, which the shell passes as `PW=$'J\xf6rg'`.
+The other probes put PW on the request line, so they need a PW of one plain word.
 """
 import hashlib
 import os
@@ -28,7 +31,10 @@ STATUS, LONG_COMMAND, PASSWORD_CVAR, HOSTNAME_CVAR = {
 }[sys.argv[1]]
 HOST, PORT = sys.argv[2], int(sys.argv[3])
 WANTED = sys.argv[4:]
-PASSWORD = os.environ["PW"].encode()
+# The raw bytes of PW. `os.environb` would give them too, but Windows has none.
+PASSWORD = os.fsencode(os.environ["PW"])
+# Probes that change the server for other senders, or need a PW the others cannot send.
+BY_NAME_ONLY = ("no_password", "rconlim", "hashed_password")
 START = time.time()
 OOB = b"\xff\xff\xff\xff"
 
@@ -99,9 +105,9 @@ def burst(requests, wait=0.5):
 
 
 def probe(function):
-    """Runs `function` now if its name was asked for, or by default if it is not `no_password` or `rconlim`."""
+    """Runs `function` now if its name was asked for, or by default if it does not run only by name."""
     name = function.__name__
-    if name in WANTED or (not WANTED and name not in ("no_password", "rconlim")):
+    if name in WANTED or (not WANTED and name not in BY_NAME_ONLY):
         print(f"\n=== {name}: {function.__doc__}")
         function()
     return function
@@ -234,6 +240,13 @@ def crypt_rcon():
     ):
         exchange(hashed(command, time.time()))
         time.sleep(0.3)
+
+
+@probe
+def hashed_password():
+    """MVDSV with sv_crypt_rcon 1: one hashed echo. Shows whether the server holds PW byte for byte. PW may hold spaces and any byte"""
+    print("  password bytes:", PASSWORD)
+    exchange(hashed(b"echo gcon", time.time()))
 
 
 @probe

@@ -46,19 +46,30 @@ fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// The password as the game's bytes. `Auth` if it is empty.
-/// Only a password the server reads back unchanged is sent, because a changed one
-/// would be rejected. The server splits its arguments at
-/// whitespace and quotes and ends one at `//` or `/*`. ioquake3 turns bytes above
-/// 127 into `.` while reading the packet, and `%` where the dialect says so.
+/// A plain password is a word on the request line, so only one the server reads
+/// back unchanged is sent, because a changed one would be rejected. The server
+/// splits its arguments at whitespace and quotes and ends one at `//` or `/*`.
+/// ioquake3 turns bytes above 127 into `.` while reading the packet, and `%` where
+/// the dialect says so.
+/// A hashed password is never on the line, so every password of characters up to
+/// U+00FF is taken, as Latin-1. One the server does not hold is a wrong password there.
 fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
     if password.is_empty() {
         return Err(Error::Auth);
     }
-    let kept = |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && d.rewrites_percent);
-    if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
-        return Err(Error::Invalid("password cannot be sent to this game"));
+    match d.password_form {
+        PasswordForm::Plain => {
+            let kept =
+                |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && d.rewrites_percent);
+            if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
+                return Err(Error::Invalid("password cannot be sent to this game"));
+            }
+            Ok(password.as_bytes().to_vec())
+        }
+        PasswordForm::MvdsvDigest => text::encode(password).ok_or(Error::Invalid(
+            "password holds a character the game cannot take",
+        )),
     }
-    Ok(password.as_bytes().to_vec())
 }
 
 /// Quotes `value` as one console argument. Games that drop quotes get the value
@@ -469,5 +480,51 @@ mod tests {
             .as_secs();
         assert!(now.abs_diff(sent) <= 5);
         assert!(!bytes.windows(6).any(|w| w == b"secret"));
+    }
+
+    #[test]
+    fn mvdsv_takes_any_password_it_can_encode() {
+        let long = "p".repeat(2000);
+        for (password, bytes) in [
+            ("my pass", &b"my pass"[..]),
+            (" x ", b" x "),
+            ("a\"b", b"a\"b"),
+            ("50%", b"50%"),
+            ("a//b", b"a//b"),
+            ("a/*b", b"a/*b"),
+            ("tab\there", b"tab\there"),
+            ("J\u{f6}rg", b"J\xf6rg"),
+            (long.as_str(), long.as_bytes()),
+        ] {
+            let sent = request(&MVDSV, password, "status").ok().map(|r| r.password);
+            assert_eq!(sent.as_deref(), Some(bytes), "{password:?}");
+        }
+    }
+
+    #[test]
+    fn mvdsv_refuses_a_password_it_cannot_encode() {
+        assert_eq!(
+            request(&MVDSV, "caf\u{e9} \u{20ac}", "status").err(),
+            Some(Error::Invalid(
+                "password holds a character the game cannot take"
+            ))
+        );
+        assert_eq!(request(&MVDSV, "", "status").err(), Some(Error::Auth));
+    }
+
+    #[test]
+    fn plain_form_keeps_its_password_rule() {
+        for password in ["my pass", "a\"b", "a//b", "a/*b", "J\u{f6}rg", "tab\there"] {
+            assert_eq!(
+                request(&QUAKEWORLD, password, "status").err(),
+                Some(Error::Invalid("password cannot be sent to this game")),
+                "{password:?}"
+            );
+        }
+        assert_eq!(
+            request(&QUAKE3, "50%", "status").err(),
+            Some(Error::Invalid("password cannot be sent to this game"))
+        );
+        assert!(request(&QUAKEWORLD, "50%", "status").is_ok());
     }
 }
