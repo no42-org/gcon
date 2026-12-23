@@ -436,6 +436,15 @@ A GoldSrc or Source server counts it toward a ban, and a lockout on a BattlEye s
 - [SUPPORT.md](https://github.com/no42-org/gcon/blob/main/SUPPORT.md) says where questions go.
 - [RELEASING.md](https://github.com/no42-org/gcon/blob/main/RELEASING.md) says how a release is cut and how to verify its signature.
 
+## Support
+
+gcon is free and open source under the MIT license, and it stays that way.
+A one-time donation helps to keep it maintained: releases, dependency updates and tests against real game servers.
+
+- [GitHub Sponsors](https://github.com/sponsors/indigo423)
+- [Ko-fi](https://ko-fi.com/indigo423)
+- [SPONSORS.md](https://github.com/no42-org/gcon/blob/main/SPONSORS.md) thanks the people who helped.
+
 ## License
 
 MIT, see [LICENSE](https://github.com/no42-org/gcon/blob/main/LICENSE).
