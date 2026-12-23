@@ -31,7 +31,8 @@ STATUS, LONG_COMMAND, PASSWORD_CVAR, HOSTNAME_CVAR = {
 }[sys.argv[1]]
 HOST, PORT = sys.argv[2], int(sys.argv[3])
 WANTED = sys.argv[4:]
-PASSWORD = os.environb[b"PW"]
+# The raw bytes of PW. `os.environb` would give them too, but Windows has none.
+PASSWORD = os.fsencode(os.environ["PW"])
 START = time.time()
 OOB = b"\xff\xff\xff\xff"
 
