@@ -191,4 +191,12 @@ mod tests {
             b"\xff\xff\xff\xffrcon secret status"
         );
     }
+
+    #[test]
+    fn mvdsv_digest_covers_the_whole_password() {
+        assert_eq!(
+            command(&MVDSV, b"my pass", b"status", AT),
+            b"\xff\xff\xff\xffrcon B72ED39C986BD2A58DC55876FDF9B667A8691E280020496900000000 status"
+        );
+    }
 }
