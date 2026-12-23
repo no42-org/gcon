@@ -245,7 +245,7 @@ def flood():
             sock.recv(65535)
             answered += 1
         except OSError:
-            # No datagram waiting: the server dropped this request, which is what the count measures.
+            # Nothing to read or the port refused: this request got no answer, which is what the count measures.
             pass
     print(f"   {answered} of 40 answered")
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 #
 # gcon takes every password from the caller and holds none of its own.
-# These two rules only ever matched test passwords and assert messages,
+# These two rules match only test passwords and assert messages,
 # most of them in `mod tests` blocks that a path filter cannot reach.
 # gitleaks in `make lint` and GitHub secret scanning watch for real credentials.
 query-filters:

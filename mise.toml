@@ -1,3 +1,6 @@
+# Copyright 2026 Ronny Trommer <ronny@no42.org>
+# SPDX-License-Identifier: MIT
+#
 # Tools outside any ecosystem, installed by make setup through mise. One tool per line, an exact version.
 # A trailing '# <ecosystem> [<ecosystem>...]' comment marks a line only those ecosystems need; untagged lines are common.
 # The versions here are initial pins: Renovate bumps them in each repository and in this file.
