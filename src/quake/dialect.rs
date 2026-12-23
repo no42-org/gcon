@@ -34,7 +34,7 @@ pub(crate) enum PasswordForm {
 }
 
 /// Everything that differs between the Quake protocol variants.
-/// Each value is sourced in `docs/quake-dialects.md`.
+/// Each value is sourced in `docs/quake.md`.
 pub(crate) struct Dialect {
     /// Prefix of every request.
     pub oob: &'static [u8],
