@@ -1,5 +1,5 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 #
 # Rust. Toolchain pinned by rust-toolchain.toml. Tools: cargo-nextest, cargo-audit, cargo-cyclonedx via mise.
 # Cross-compiling needs a linker per target, so RUST_TARGETS defaults to the host; CI sets it per runner.

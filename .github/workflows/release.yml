@@ -1,5 +1,5 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 #
 # ci-standard release pipeline: a vX.Y.Z tag builds, signs, attests and drafts the release.
 name: release

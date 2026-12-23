@@ -1,5 +1,5 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 #
 # ci-standard ci pipeline: Tier 1 gates on every PR and push to main, Tier 2 scanners on main and weekly.
 name: ci
