@@ -367,12 +367,15 @@ async fn main() {
 
 | Target | Does |
 | --- | --- |
-| **`make build`** | Builds all targets. |
+| **`make setup`** | Installs the pinned tools from `mise.toml`. Needs [mise](https://mise.jdx.dev). |
+| **`make check`** | The gate: format check, clippy, workflow lint, secret scan, all tests and a release build. Clippy and the tests also run for each feature alone. |
 | **`make test`** | Runs the tests that need no server. |
-| **`make check`** | Runs the format check, clippy and all tests, also for each feature alone. |
+| **`make build`** | Builds the crate in release mode. |
 | **`make msrv`** | Checks the crate on Rust 1.85, its declared `rust-version`. |
 | **`make integration`** | Runs the tests against a real OpenArena server in Docker. |
 | **`make quake`**, **`make hlds`**, **`make srcds`**, **`make battleye`** | Run the tests against a server that you start yourself. |
+
+`make help` lists every target.
 
 ### Test against OpenArena in Docker
 
