@@ -51,8 +51,8 @@ fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
 /// splits its arguments at whitespace and quotes and ends one at `//` or `/*`.
 /// ioquake3 turns bytes above 127 into `.` while reading the packet, and `%` where
 /// the dialect says so.
-/// A hashed password is never on the line, so every password of single-byte
-/// characters is sent, as Latin-1. The server answers for one it does not hold.
+/// A hashed password is never on the line, so every password of characters up to
+/// U+00FF is taken, as Latin-1. One the server does not hold is a wrong password there.
 fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
     if password.is_empty() {
         return Err(Error::Auth);

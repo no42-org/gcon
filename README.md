@@ -129,7 +129,8 @@ For a QuakeWorld client the next command asks the server again, see the latch be
 MVDSV, the common QuakeWorld server, refuses a plain password unless its `sv_crypt_rcon` is 0, and 1 is the default.
 Use `Game::QuakeWorldMvdsv` for an MVDSV server with `sv_crypt_rcon 1`, and `Game::QuakeWorld` for one with 0.
 `Game::QuakeWorldMvdsv` sends a SHA-1 digest of the password, the command and the time, and never the password itself.
-So this variant takes any password, also one with a space, because the password is not on the request line.
+So this variant takes a password with a space or any other character up to U+00FF, because the password is not on the request line.
+A character above U+00FF is `Error::Invalid`.
 A character outside ASCII is hashed as its Latin-1 byte, so `ö` is the byte 0xF6.
 A `server.cfg` saved as UTF-8 holds two other bytes for it, and the password does not match.
 The digest does not protect the session.
