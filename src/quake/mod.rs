@@ -485,23 +485,20 @@ mod tests {
     #[test]
     fn mvdsv_takes_any_password_it_can_encode() {
         let long = "p".repeat(2000);
-        for password in [
-            "my pass",
-            " x ",
-            "a\"b",
-            "50%",
-            "a//b",
-            "a/*b",
-            "tab\there",
-            long.as_str(),
+        for (password, bytes) in [
+            ("my pass", &b"my pass"[..]),
+            (" x ", b" x "),
+            ("a\"b", b"a\"b"),
+            ("50%", b"50%"),
+            ("a//b", b"a//b"),
+            ("a/*b", b"a/*b"),
+            ("tab\there", b"tab\there"),
+            ("J\u{f6}rg", b"J\xf6rg"),
+            (long.as_str(), long.as_bytes()),
         ] {
             let sent = request(&MVDSV, password, "status").ok().map(|r| r.password);
-            assert_eq!(sent.as_deref(), Some(password.as_bytes()), "{password:?}");
+            assert_eq!(sent.as_deref(), Some(bytes), "{password:?}");
         }
-        let sent = request(&MVDSV, "J\u{f6}rg", "status")
-            .ok()
-            .map(|r| r.password);
-        assert_eq!(sent.as_deref(), Some(&b"J\xf6rg"[..]));
     }
 
     #[test]

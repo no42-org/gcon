@@ -33,6 +33,8 @@ HOST, PORT = sys.argv[2], int(sys.argv[3])
 WANTED = sys.argv[4:]
 # The raw bytes of PW. `os.environb` would give them too, but Windows has none.
 PASSWORD = os.fsencode(os.environ["PW"])
+# Probes that change the server for other senders, or need a PW the others cannot send.
+BY_NAME_ONLY = ("no_password", "rconlim", "hashed_password")
 START = time.time()
 OOB = b"\xff\xff\xff\xff"
 
@@ -105,7 +107,7 @@ def burst(requests, wait=0.5):
 def probe(function):
     """Runs `function` now if its name was asked for, or by default if it does not run only by name."""
     name = function.__name__
-    if name in WANTED or (not WANTED and name not in ("no_password", "rconlim", "hashed_password")):
+    if name in WANTED or (not WANTED and name not in BY_NAME_ONLY):
         print(f"\n=== {name}: {function.__doc__}")
         function()
     return function
