@@ -418,6 +418,17 @@ mod tests {
         }
     }
 
+    /// The order `request` documents: an empty password does not hide a refused command.
+    #[test]
+    fn mvdsv_checks_the_command_before_the_password() {
+        assert_eq!(
+            request(&MVDSV, "", "say \"hi\"").err(),
+            Some(Error::Invalid(
+                "command cannot be sent with a hashed password"
+            ))
+        );
+    }
+
     /// Each of these came back as output from MVDSV 1.11 in the lab.
     #[test]
     fn mvdsv_takes_what_the_server_reads_as_plain_words() {
