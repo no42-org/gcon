@@ -8,6 +8,12 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 description = "RCON client library for retro game servers"
+repository = "https://github.com/no42-org/gcon"
+readme = "README.md"
+keywords = ["rcon", "gameserver", "quake", "goldsrc", "battleye"]
+categories = ["network-programming", "game-development", "asynchronous"]
+# The crate ships what a user of the library builds and tests, not the repository tooling.
+include = ["/src", "/tests", "/README.md", "/LICENSE"]
 
 [features]
 default = ["quake", "goldsrc", "source", "battleye"]
