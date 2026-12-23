@@ -1,5 +1,8 @@
 # gcon
 
+[![ci](https://github.com/no42-org/gcon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/no42-org/gcon/actions/workflows/ci.yml)
+[![license](https://img.shields.io/github/license/no42-org/gcon)](https://github.com/no42-org/gcon/blob/main/LICENSE)
+
 RCON client library for retro game servers of the Quake, GoldSrc, Source and BattlEye families, written in Rust.
 It sends console commands and reads server status over UDP.
 Source RCON runs over TCP.
@@ -422,3 +425,13 @@ A GoldSrc or Source server counts it toward a ban, and a lockout on a BattlEye s
 | **`GCON_BATTLEYE_ADDRESS`** | address | required | The BattlEye server. Arma 3 and DayZ need the `RConPort` in it. |
 | **`GCON_BATTLEYE_PASSWORD`** | string | required | Its RCon password. |
 | **`GCON_BATTLEYE_GAME`** | `Game` variant | `Arma3` | `Arma2`, `Arma3` or `DayZ`. |
+
+## Contribute
+
+- [CONTRIBUTING.md](https://github.com/no42-org/gcon/blob/main/CONTRIBUTING.md) has the commit rules, the DCO sign-off and the AI-assistance policy.
+- [SECURITY.md](https://github.com/no42-org/gcon/blob/main/SECURITY.md) says how to report a vulnerability in private.
+- [SUPPORT.md](https://github.com/no42-org/gcon/blob/main/SUPPORT.md) says where questions go.
+
+## License
+
+MIT, see [LICENSE](https://github.com/no42-org/gcon/blob/main/LICENSE).
