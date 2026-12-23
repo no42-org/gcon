@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 #
 # Validate every non-merge commit in a range: Conventional Commit subject,
 # Signed-off-by present, Assisted-by trailer well-formed if present.

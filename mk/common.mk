@@ -1,5 +1,5 @@
 # Copyright 2026 Ronny Trommer <ronny@no42.org>
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 #
 # Ecosystem-neutral recipes. Included last by the root Makefile so its release-build
 # step (checksums) and its lint steps run after every ecosystem's.
