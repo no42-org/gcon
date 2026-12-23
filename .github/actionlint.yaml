@@ -1,0 +1,9 @@
+# Copyright 2026 Ronny Trommer <ronny@no42.org>
+# SPDX-License-Identifier: MIT
+#
+# actionlint 1.7.12 does not know the GitHub-hosted ubuntu-26.04 runner and
+# rejects it as an unknown label. Listing it here is the only way to declare one.
+# Delete this file once an actionlint release knows the label.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
