@@ -31,7 +31,7 @@ jobs:
       commit-range: ${{ github.event_name == 'pull_request' && format('origin/{0}..HEAD', github.base_ref) || format('{0}..{1}', github.event.before, github.sha) }}
   # gcon: the crate builds on its declared rust-version.
   msrv:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -43,7 +43,7 @@ jobs:
   codeql:
     if: github.event_name != 'pull_request'
     needs: gates
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -62,7 +62,7 @@ jobs:
   scorecard:
     if: github.event_name != 'pull_request' && github.event.repository.private == false
     needs: gates
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -85,7 +85,7 @@ jobs:
   image-scan:
     if: github.event_name != 'pull_request'
     needs: gates
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
