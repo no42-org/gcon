@@ -5,20 +5,8 @@ RCon runs over UDP, with a login and a session.
 There is no public status query, so `status` sends the command `players`.
 The facts were researched on 2026-12-21.
 The server is closed source.
-Each fact has a label that says where it comes from:
 
-- `spec`: BattlEye's protocol text, version 2.
-- `probe`: raw probes of BattlEye 1.220 on Arma Reforger.
-- `lab`: gcon's own raw probes of two real servers, BattlEye 1.221 on Arma 3 and BattlEye 1.219 on Arma 2: Operation Arrowhead.
-- `capture`: bytes or logs captured from a real Arma 3 or DayZ server.
-- `code`: the same behaviour coded in several client libraries.
-- `fixture`: test data of a library, written by people who ran servers.
-- `claim`: one source.
-- `unverified`: inference, or no source.
-
-The client accepts every variant of an `unverified` fact, or fails closed.
-
-## What is supported
+## Supported games and calls
 
 - Games: `Game::Arma2`, `Game::Arma3` and `Game::DayZ`.
   Arma Reforger answers `players` in another format and is not supported.
@@ -28,7 +16,22 @@ The client accepts every variant of an `unverified` fact, or fails closed.
   The server name, map and player limit stay empty.
 - Events: `Client::events` returns the lines the server pushes, such as joins and chat.
 
-## Where the facts come from
+## Labels
+
+Each fact has a label that says where it comes from:
+
+- `spec`: BattlEye's protocol text, version 2.
+- `probe`: raw probes of BattlEye 1.220 on Arma Reforger.
+- `lab`: probed with `integration/battleye_probe.py` on the two servers under [Verified servers](#verified-servers), BattlEye 1.221 on Arma 3 and BattlEye 1.219 on Arma 2: Operation Arrowhead.
+- `capture`: bytes or logs captured from a real Arma 3 or DayZ server.
+- `code`: the same behaviour coded in several client libraries.
+- `fixture`: test data of a library, written by people who ran servers.
+- `claim`: one source.
+- `unverified`: inference, or no source.
+
+The client accepts every variant of an `unverified` fact, or fails closed.
+
+## Sources
 
 The `probe` facts come from Arma Reforger.
 The `lab` facts repeat them on Arma 3 and on Arma 2: Operation Arrowhead.
@@ -38,10 +41,7 @@ Nobody has repeated them on DayZ.
   Raw probes of Arma Reforger 1.9.0.42 with BattlEye 1.220.
   It is the strongest source for wire behaviour.
   [Its fake server](https://github.com/kldzj/rcon/blob/9234919545c6cfe36427a926267440e8661ab18c/test/servers/battleye.ts) models the quirks.
-- `L`: `integration/battleye_probe.py`, run on 2026-12-21 against two servers.
-  One is the Linux server of Arma 3 2.22.154089 with BattlEye 1.221.
-  The other is the Windows server of Arma 2: Operation Arrowhead 1.64.144629 with BattlEye 1.219, run under Wine 10 on Linux.
-  Both had no mission loaded and no players.
+- `L`: `integration/battleye_probe.py`, run on 2026-12-21 against the two servers under [Verified servers](#verified-servers).
   A `lab` fact holds on both unless it names one.
 - `C`: [conqp/rcon-rs](https://github.com/conqp/rcon-rs/tree/6d50a3892df91c214627c8291fe979a95ddb6d96/rcon/tests/fixtures/dayz).
   Raw replies captured from DayZ 1.30 with BattlEye 1.220, and its [TODO.md](https://github.com/conqp/rcon-rs/blob/6d50a3892df91c214627c8291fe979a95ddb6d96/TODO.md).
@@ -94,7 +94,7 @@ Nobody has repeated them on DayZ.
 | `players` row | Number, `ip:port`, ping, GUID with `(OK)` or `(?)` glued on or a bare `-`, name. Columns are padded with spaces. Ping is `-1` when not known. A name can hold spaces. A player in the lobby has ` (Lobby)` after the name. | fixture | B3, Logs |
 | Unknown command | Reported as the text `Unknown command`. An unknown `#` command gets an empty answer. | claim, capture, lab | Guide, C, L |
 | Port, Arma 2 | The game port, 2302 by default. Operation Arrowhead 1.64 answered on its game port without an `RConPort` key. | spec, capture, lab | BEdoc, Logs, L |
-| Port, Arma 3 | `RConPort` in `BEServer_x64.cfg`, required since 1.58. No default. It must not be a port the game uses: with the game port 2302, Arma 3 2.22 binds 2302, 2303, 2304 and 2306 itself, and RCon on 2306 never answers. | capture, lab | DW, Logs, L |
+| Port, Arma 3 | `RConPort` in `BEServer_x64.cfg`, required since 1.58. No default. It must not be a port the game uses, see [the setup](#set-up-a-server-for-make-battleye). | capture, lab | DW, Logs, L |
 | Port, DayZ | `RConPort`, required since 1.13. Without it the server picks a random port. The usual value is 2305. | claim | T159179, CF |
 | Rate limit | None documented. 20 commands sent one after another took 2 s and all were answered. On 1.219 and 1.221, 20 commands in one burst were all answered. | probe, lab | K, L |
 | Second login packet | A login packet on a session that is up is answered with `00 01` again and starts the session anew. The next command number is 0, the message counter is 0, and the message about the login is sent again. The console logs the login twice. | lab | L |
@@ -102,7 +102,7 @@ Nobody has repeated them on DayZ.
 
 ## What gcon does
 
-Open the session:
+### Open the session
 
 - One background task owns the session.
   It is the only code that sends or reads on the session's socket.
@@ -112,33 +112,49 @@ Open the session:
   It logs in at once and logs in again whenever the session is lost.
 - The task runs on the Tokio runtime of its first use.
   If that runtime shuts down while a client or an event stream lives on, commands return `Error::Timeout` at once and `Events::next` never returns.
-- Each login attempt opens a new socket, which resolves the host name again and usually gets a new local port, so late datagrams of the old session are dropped.
+- Every login shows in the server's console and to every other RCon client.
+  Each new session after a lost one is a new admin.
+
+### Log in
+
+- Each login attempt opens a new socket.
+  That resolves the host name again and usually gets a new local port, so late datagrams of the old session are dropped.
   The server has to answer it anew.
-  The attempt sends the login packet and waits for the answer, 2 s in all.
+- The attempt sends the login packet and waits for the answer, 2 s in all.
   The 2 s include the name lookup.
-  Without an answer after 1 s it sends the packet once more, so one lost datagram costs a second and not the call.
-  A server that answers later than 1 s gets the packet twice and answers twice.
+- Without an answer after 1 s it sends the packet once more, so one lost datagram costs a second and not the call.
+- A server that answers later than 1 s gets the packet twice and answers twice.
   With the second packet it starts the session anew.
   The second packet left before any command, so the server takes it first and the command numbers still agree.
-  It clears its message marks at the second answer, and the line about its own login arrives twice.
+  The client clears its message marks at the second answer, and the line about its own login arrives twice.
 - While no session is up, attempts start 5 s apart.
   After a lost session one attempt follows at once.
   A command never starts an extra attempt.
-  Attempts start 5 s apart, the same as the default timeout, so a call whose first login attempt gets no answer to either packet cannot use the next one and returns `Error::Timeout`.
+- 5 s is also the default timeout.
+  So a call whose first login attempt gets no answer to either packet cannot use the next one and returns `Error::Timeout`.
   The next call finds the session up if the second attempt worked.
 - An attempt that fails because the local system refuses a socket operation gives `Error::Io` at once to every call that waits for a login, and the call sends nothing.
   This lasts until the next attempt, 5 s later, gets past the local system.
-  Silence and an unreachable server still make a call wait until its timeout.
+- Silence and an unreachable server still make a call wait until its timeout.
 - A refused login (`00 00`) ends the work for good.
   Every later command gets `Error::Auth`, and every event stream ends with `None`.
   Silence does not do this.
-- A password the server cannot take is caught before anything is sent.
-  An empty password is `Error::Auth`.
-  One above 32 bytes, or with a control character, is `Error::Invalid`.
-  Event streams of such a client end with `None`.
-  No password appears in an error, a log line or `Debug` output.
 
-Run a command:
+### Limits
+
+All of these are checked before anything is sent.
+
+| Input | Rule | Otherwise |
+|---|---|---|
+| Password | 1 to 32 bytes without a control character | An empty password is `Error::Auth`. Any other is `Error::Invalid`. Event streams of such a client end with `None`. |
+| Command | 1 to 1,391 bytes without a control character | `Error::Invalid`. An empty command is refused, because the server reads it as a keep-alive. |
+| Value for `Client::quote` | Not empty, no whitespace, control character, `"` or `;` | `Error::Invalid`. `quote` returns any other value unchanged. Address players by number. |
+| Address | Arma 2 uses 2302 without a port. Arma 3 and DayZ need a port. | `Error::Invalid` on every call, and the event stream ends at once with `None`. |
+
+- No password appears in an error, a log line or `Debug` output.
+- Arma 3 and DayZ get no default port because the admin picks `RConPort`, and a guess would end in a timeout that names no cause.
+
+### Run a command
 
 - A command waits up to the client's timeout (5 s by default) for the session to come up.
   Then the command's own timeout counts from its send.
@@ -146,54 +162,47 @@ Run a command:
 - A call that is dropped before the session is up for it sends nothing.
   Once the command is sent, the exchange runs to its end.
 - The command is sent once, on a session that is up.
-  The timeout is checked right before the packet goes out.
+  It is never sent again, because the server would run it twice.
+- The timeout is checked right before the packet goes out.
   A command that waited until its deadline gives `Error::Timeout`, is not sent, and leaves the session up.
 - Commands are 100 ms apart.
-  Nothing else is sent while a command waits for its answer, except acknowledgements.
+- Nothing else is sent while a command waits for its answer, except acknowledgements.
   That holds for a wait above 45 s too, which needs a timeout that long: a keep-alive would cut a split answer off.
 - An answer is complete when a plain answer arrives, or when every part of a split answer is there.
   Parts may arrive in any order, and a repeated part is ignored.
 - A command without a complete answer in time ends the session and returns `Error::Timeout`.
   The task logs in again on a new socket.
   The client cannot know whether the server took the number, so it does not use the next one.
-- A command is never sent again, because the server would run it twice.
 - A restarted server can cost one command.
   A command sent before the keep-alive notices the loss gets `Error::Timeout` and did not run.
-  The keep-alive notices at most 36 s after the last command packet.
 - Datagrams that do not belong are dropped: a bad header or CRC, an unknown type, an answer with another sequence number, a login answer on a session that is up.
 - Malformed part data is `Error::Protocol` and ends the session.
   That is a count of 0, an index at or above the count, a count that changes, a plain answer after a part, or a joined answer above 1 MiB.
-- Limits checked before sending: a command is 1 to 1,391 bytes without a control character.
-  An empty command is refused, because the server reads it as a keep-alive.
-  A password is 1 to 32 bytes without a control character.
-- `Client::quote` returns the value unchanged or refuses it.
-  A value that is empty or holds whitespace, a control character, `"` or `;` is `Error::Invalid`.
-  Address players by number.
 
-Keep the session alive:
+### Keep the session alive
 
 - 30 s after the last command packet the task sends an empty command with the next number.
-  Without an answer it sends the same packet again after 2 s, three sends in all.
+- Without an answer it sends the same packet again after 2 s, three sends in all.
   Then the session counts as lost.
-  The loss is noticed at most 36 s after the last command packet, inside the server's 45 s.
+- The loss is noticed at most 36 s after the last command packet, inside the server's 45 s.
 
-Read messages:
+### Read messages
 
 - Every server message is acknowledged at once, in every state, also a repeat.
 - A message is a repeat when its number is among the delivered ones.
   A repeat makes no event.
-  A message that arrives late, after a newer one, is still delivered, out of order.
-  The client keeps one mark per message number.
+- A message that arrives late, after a newer one, is still delivered, out of order.
+- The client keeps one mark per message number.
   Delivering a message clears the mark of the number 128 ahead, because the counter wraps at 256.
   So a repeat is known as one for the next 127 messages, and a later repeat is delivered again.
-  The marks are cleared at every accepted login answer.
+- The marks are cleared at every accepted login answer.
 - A message becomes one event per line.
   The text is split at `\n`, a `\r` at the end of a line is removed, and empty lines are dropped.
 - The line about the client's own login is delivered like any other line.
 - Each event stream holds 1,024 lines.
   A reader that falls behind gets `Event::Missed(n)` once and then the oldest lines still held.
 
-Status:
+### Read the status
 
 - `status()` sends `players`.
   It takes a turn as a command, needs the password, stops sending once the server has refused the password and uses the client's timeout.
@@ -203,27 +212,21 @@ Status:
 - A trailing ` (Lobby)` is removed from a name.
   A player whose name really ends that way cannot be told apart.
 
-Ports:
+## Verified servers
 
-- Arma 2 uses 2302 without a port.
-- Arma 3 and DayZ have no default port.
-  An address without a port gives `Error::Invalid` on every call, and its event stream ends at once with `None`.
-  The admin picks `RConPort`, and a guess would end in a timeout that names no cause.
+`make battleye` passed against both on 2026-12-21.
+Both ran without a mission and without players.
+The `lab` facts were probed on the same two servers.
 
-Every login shows in the server's console and to every other RCon client.
-Each new session after a lost one is a new admin.
+| Server | Version | BattlEye | Game | Host |
+|---|---|---|---|---|
+| Arma 3, Linux server | 2.22.154089 | 1.221 | `Arma3` | Linux |
+| Arma 2: Operation Arrowhead, Windows server | 1.64.144629 | 1.219 | `Arma2` | Wine 10 on Linux |
 
-## What is verified
+On Arma 3 it also passes with every answer of the server delayed by 1.2 s.
+The login packet then goes out twice, the console logs the login twice, and the session works.
 
-- `make battleye` passes against the Linux server of Arma 3 2.22.154089 with BattlEye 1.221.
-- It passes there too with every answer of the server delayed by 1.2 s.
-  The login packet then goes out twice, the console logs the login twice, and the session works.
-- `make battleye` passes with `GCON_BATTLEYE_GAME=Arma2` against the Windows server of Arma 2: Operation Arrowhead 1.64.144629 with BattlEye 1.219.
-  That server ran under Wine 10 on Linux.
-- The runs are from 2026-12-21, on servers without a mission and without players.
-- The facts labelled `lab` were probed on the same two servers with `integration/battleye_probe.py`.
-
-## What is not verified
+## Not verified
 
 - No DayZ server was run against gcon.
   Its server needs a Steam account that owns the game.
@@ -242,42 +245,47 @@ Each new session after a lost one is a new admin.
 - The loopback tests run gcon against a scripted server on real UDP sockets.
   They check gcon against this page, not against BattlEye.
 
-## Server setup for `make battleye`
+## Set up a server for `make battleye`
 
-Set two keys in `BEServer_x64.cfg` and restart the server.
-The file is in the BattlEye folder, next to `BEServer_x64.dll` or `.so`.
-Linux uses lowercase names (`claim`, CF and forum reports).
-The Arma 3 Linux server read `battleye/beserver_x64.cfg` in the folder its `-bepath` named (`lab`).
-Arma 2 uses `BEServer.cfg`.
-Operation Arrowhead read it only from the `BattlEye` folder of the server profile, not from the `BattlEye` folders of the game (`lab`).
-Once read, the server renames the file to `..._active_<id>.cfg`, which shows that the folder is right.
+1. Set two keys in the BattlEye config file:
 
-```text
-RConPassword secret
-RConPort 2310
-```
+   ```text
+   RConPassword secret
+   RConPort 2310
+   ```
 
-- `RConPassword` is 1 to 32 bytes.
-  BattlEye keeps only the first 32.
-- `RConPort` is required for Arma 3 since 1.58 and for DayZ since 1.13.
-  It must differ from the game server's ports.
-  With the game port 2302, Arma 3 2.22 binds 2302, 2303, 2304 and 2306 itself (`lab`), and Dwarden names 2302 to 2305 as reserved (`claim`, DW).
-  So keep `RConPort` out of 2302 to 2306 on Arma 3.
-  On 2306 the server reads the key, logs it and never answers.
-  The usual DayZ value is 2305, and 2310 is common.
-  Without the key a DayZ server picks a random port.
-- Arma 2 answers on its game port, 2302 by default, and needs no `RConPort` (`lab`).
-- `RConIP` is optional.
-  Unset means every address.
-  A client sees a wrong value as silence.
-- A firewall must pass the UDP port.
-- The address given to gcon needs the port for Arma 3 and DayZ.
+2. Restart the server.
+   Once read, the server renames the file to `..._active_<id>.cfg`, which shows that the folder is right.
+3. Let the firewall pass the UDP port.
+4. Run the test from the gcon checkout:
 
-Run the test from the gcon checkout:
-
-```sh
-GCON_BATTLEYE_ADDRESS=192.168.1.20:2310 GCON_BATTLEYE_PASSWORD=secret GCON_BATTLEYE_GAME=Arma3 make battleye
-```
+   ```sh
+   GCON_BATTLEYE_ADDRESS=192.168.1.20:2310 GCON_BATTLEYE_PASSWORD=secret GCON_BATTLEYE_GAME=Arma3 make battleye
+   ```
 
 `GCON_BATTLEYE_GAME` is `Arma2`, `Arma3` or `DayZ`, and defaults to `Arma3`.
+The address needs the port for Arma 3 and DayZ.
 The test sends one `say -1 gcon test`, which every player sees.
+
+### Config file
+
+| Game | File | Folder |
+|---|---|---|
+| Arma 3, DayZ | `BEServer_x64.cfg` | The BattlEye folder, next to `BEServer_x64.dll` or `.so`. Linux uses lowercase names (`claim`, CF and forum reports). The Arma 3 Linux server read `battleye/beserver_x64.cfg` in the folder its `-bepath` named (`lab`). |
+| Arma 2 | `BEServer.cfg` | Operation Arrowhead read it only from the `BattlEye` folder of the server profile, not from the `BattlEye` folders of the game (`lab`). |
+
+### Config keys
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| **`RConPassword`** | string | required | 1 to 32 bytes. BattlEye keeps only the first 32. |
+| **`RConPort`** | port | required for Arma 3 since 1.58 and for DayZ since 1.13 | It must differ from the game server's ports. Arma 2 answers on its game port, 2302 by default, and needs no `RConPort` (`lab`). Without the key a DayZ server picks a random port. |
+| **`RConIP`** | address | every address | A client sees a wrong value as silence. |
+
+Pick the port:
+
+- With the game port 2302, Arma 3 2.22 binds 2302, 2303, 2304 and 2306 itself (`lab`).
+  Dwarden names 2302 to 2305 as reserved (`claim`, DW).
+- So keep `RConPort` out of 2302 to 2306 on Arma 3.
+  On 2306 the server reads the key, logs it and never answers.
+- The usual DayZ value is 2305, and 2310 is common.

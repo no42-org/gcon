@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Raw probes of a Quake 3, Quake 2 or QuakeWorld server, without gcon.
 
-They are the source of the facts marked `lab` in docs/quake-dialects.md.
+They are the source of the facts marked `lab` in docs/quake.md.
 Run them only against a server of your own: `flood` runs into its rate limit,
 `rconlim` makes an MVDSV server refuse every rcon sender for a second,
 and `no_password` clears the rcon password until the server restarts.
