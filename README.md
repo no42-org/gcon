@@ -169,8 +169,8 @@ id's Quake 3 1.32b reads a non-ASCII character outside quotes as a space instead
 Quake 2 and id's QuakeWorld server do the same, also inside quotes.
 gcon refuses such a password, but sends such a command as given.
 The servers also read `//` outside quotes as the start of a comment, so `say see http://example.org` arrives as `say see http:`.
-A Quake-family password must be printable ASCII without a space, `"`, `//` or `/*`.
-`Game::QuakeWorldMvdsv` is the exception and takes any password of characters up to U+00FF.
+A Quake-family password that goes on the request line must be printable ASCII without a space, `"`, `//` or `/*`.
+`Game::QuakeWorldMvdsv` hashes the password instead, and the paragraph on MVDSV above says what it takes.
 A GoldSrc password cannot hold `"`, a line break or NUL.
 
 A GoldSrc server bans an address for good after a few wrong passwords in a row, 5 in 30 seconds by ReHLDS's source.
