@@ -5,3 +5,6 @@ _bmad-output/
 _bmad/
 openspec/
 .superpowers/
+.claude/settings.local.json
+build/
+dist/
