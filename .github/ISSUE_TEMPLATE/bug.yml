@@ -1,0 +1,44 @@
+# Copyright 2026 Ronny Trommer <ronny@no42.org>
+# SPDX-License-Identifier: MIT
+name: Bug report
+description: Something gcon does is wrong, or it fails.
+labels: [bug, triage]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: gcon version or commit
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game variant and server build
+      description: For example `Game::Quake3` against ioquake3 1.36.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The calls you made, with the exact command text. Leave the password out.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: The error variant or the output, and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: A packet capture or server log, if you have one. Remove the password first.
