@@ -4,69 +4,21 @@
  */
 
 use crate::error::Error;
-use crate::quake::dialect::{Dialect, PasswordForm};
-use crate::quake::sha1::sha1;
+use crate::quake::credential;
+use crate::quake::dialect::Dialect;
 
 /// The datagram that runs `command` on the server.
-/// `unix_time` is the sender's clock in seconds since 1970. Only a password form
-/// that carries a time stamp reads it.
+/// `unix_time` is the sender's clock in seconds since 1970.
 pub(crate) fn command(d: &Dialect, password: &[u8], command: &[u8], unix_time: u64) -> Vec<u8> {
-    let credential = match d.password_form {
-        PasswordForm::Plain => password.to_vec(),
-        PasswordForm::MvdsvDigest => mvdsv_credential(password, command, unix_time),
-    };
+    let credential = credential::word(d, password, command, unix_time);
     [d.oob, b"rcon ", &credential, b" ", command].concat()
-}
-
-/// The length of MVDSV's digest and time stamp, in hex digits.
-const MVDSV_CREDENTIAL_LEN: usize = 40 + 16;
-
-/// `<digest><time>` as `PasswordForm::MvdsvDigest` describes them.
-fn mvdsv_credential(password: &[u8], command: &[u8], unix_time: u64) -> Vec<u8> {
-    let time = upper_hex(&unix_time.to_le_bytes());
-    let mut hashed: Vec<&[u8]> = vec![b"rcon ", password, &time, b" "];
-    // The server hashes the words it parsed, each followed by one space.
-    for word in words(command) {
-        hashed.extend([word, b" "]);
-    }
-    let digest = upper_hex(&sha1(&hashed));
-    [digest, time].concat()
-}
-
-/// Whether MVDSV hashes `command` as the words `words` gives.
-/// Its parser reads a word that starts with `"` up to the next quote and drops the
-/// line from a word that starts with `//`. It keeps 80 arguments, two of them `rcon`
-/// and the digest, and hashes none after those. MVDSV 1.11 also refused every
-/// command with byte 0xFF.
-pub(crate) fn mvdsv_hashes(command: &[u8]) -> bool {
-    !command.contains(&0xFF)
-        && words(command).count() <= 78
-        && !words(command).any(|word| word.starts_with(b"\"") || word.starts_with(b"//"))
-}
-
-/// The command split at spaces.
-fn words(command: &[u8]) -> impl Iterator<Item = &[u8]> {
-    command
-        .split(|&b| b == b' ')
-        .filter(|word| !word.is_empty())
-}
-
-/// Each byte as two upper-case hex digits. MVDSV refuses a lower-case digest.
-fn upper_hex(bytes: &[u8]) -> Vec<u8> {
-    bytes
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 0xF])
-        .map(|nibble| b"0123456789ABCDEF"[usize::from(nibble)])
-        .collect()
 }
 
 /// Whether the request line for `command` fits the server's line buffer.
 /// The server cuts a longer line, so the command would run truncated.
 pub(crate) fn command_fits(d: &Dialect, password: &[u8], command: &[u8]) -> bool {
-    let credential_len = match d.password_form {
-        PasswordForm::Plain => password.len(),
-        PasswordForm::MvdsvDigest => MVDSV_CREDENTIAL_LEN,
-    };
+    // The time is not known yet, and the length does not depend on it.
+    let credential_len = credential::word(d, password, command, 0).len();
     b"rcon ".len() + credential_len + 1 + command.len() <= d.max_line_len
 }
 

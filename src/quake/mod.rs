@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+mod credential;
 pub(crate) mod dialect;
 pub(crate) mod packet;
 mod sha1;
@@ -10,7 +11,7 @@ pub(crate) mod status;
 
 use crate::net::Socket;
 use crate::protocol::{Reply, Request};
-use crate::quake::dialect::{Dialect, PasswordForm, Quoting};
+use crate::quake::dialect::{Dialect, Quoting};
 use crate::reply::{self, Collected, recv_by};
 use crate::status::Status;
 use crate::{Error, text};
@@ -18,16 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The command and password as the game's bytes, or why they cannot be sent.
 /// Checks the command, then the password, then the datagram length.
-/// A dialect with a hashed password refuses a command the server would hash
-/// differently. It answers a digest that does not match like a wrong password.
 pub(crate) fn request(d: &Dialect, password: &str, command: &str) -> Result<Request, Error> {
     let command = encode_command(command)?;
-    if matches!(d.password_form, PasswordForm::MvdsvDigest) && !packet::mvdsv_hashes(&command) {
-        return Err(Error::Invalid(
-            "command cannot be sent with a hashed password",
-        ));
-    }
-    let password = encode_password(d, password)?;
+    let password = credential::encode(d, password, &command)?;
     if !packet::command_fits(d, &password, &command) {
         return Err(Error::Invalid("command too long"));
     }
@@ -43,33 +37,6 @@ fn encode_command(command: &str) -> Result<Vec<u8>, Error> {
     text::encode(command).ok_or(Error::Invalid(
         "command holds a character the game cannot take",
     ))
-}
-
-/// The password as the game's bytes. `Auth` if it is empty.
-/// A plain password is a word on the request line, so only one the server reads
-/// back unchanged is sent, because a changed one would be rejected. The server
-/// splits its arguments at whitespace and quotes and ends one at `//` or `/*`.
-/// ioquake3 turns bytes above 127 into `.` while reading the packet, and `%` where
-/// the dialect says so.
-/// A hashed password is never on the line, so every password of characters up to
-/// U+00FF is taken, as Latin-1. One the server does not hold is a wrong password there.
-fn encode_password(d: &Dialect, password: &str) -> Result<Vec<u8>, Error> {
-    if password.is_empty() {
-        return Err(Error::Auth);
-    }
-    match d.password_form {
-        PasswordForm::Plain => {
-            let kept =
-                |c: char| c.is_ascii_graphic() && c != '"' && !(c == '%' && d.rewrites_percent);
-            if !password.chars().all(kept) || password.contains("//") || password.contains("/*") {
-                return Err(Error::Invalid("password cannot be sent to this game"));
-            }
-            Ok(password.as_bytes().to_vec())
-        }
-        PasswordForm::MvdsvDigest => text::encode(password).ok_or(Error::Invalid(
-            "password holds a character the game cannot take",
-        )),
-    }
 }
 
 /// Quotes `value` as one console argument. Games that drop quotes get the value
@@ -449,6 +416,17 @@ mod tests {
             );
             assert!(request(&QUAKEWORLD, "secret", command).is_ok(), "{command}");
         }
+    }
+
+    /// The order `request` documents: an empty password does not hide a refused command.
+    #[test]
+    fn mvdsv_checks_the_command_before_the_password() {
+        assert_eq!(
+            request(&MVDSV, "", "say \"hi\"").err(),
+            Some(Error::Invalid(
+                "command cannot be sent with a hashed password"
+            ))
+        );
     }
 
     /// Each of these came back as output from MVDSV 1.11 in the lab.
