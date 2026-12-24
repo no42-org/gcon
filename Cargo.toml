@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
+authors = ["Ronny Trommer <ronny@no42.org>"]
 description = "RCON client library for retro game servers"
 repository = "https://github.com/no42-org/gcon"
 readme = "README.md"
