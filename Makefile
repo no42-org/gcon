@@ -49,6 +49,10 @@ clean:: ## Remove build/ and dist/
 include $(foreach e,$(ECOSYSTEMS),mk/$(e).mk) mk/common.mk
 
 # gcon: the crate must build and pass with each protocol family alone.
+# The standard takes the SBOM supplier from the owner in the git remote URL, a GitHub slug.
+# Empty skips it, so the SBOM names the author from Cargo.toml only.
+SBOM_SUPPLIER :=
+
 FEATURES := quake goldsrc source battleye
 
 lint::
