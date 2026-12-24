@@ -1,6 +1,8 @@
 # gcon
 
 [![ci](https://github.com/no42-org/gcon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/no42-org/gcon/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/gcon)](https://crates.io/crates/gcon)
+[![docs.rs](https://img.shields.io/docsrs/gcon)](https://docs.rs/gcon)
 [![license](https://img.shields.io/github/license/no42-org/gcon)](https://github.com/no42-org/gcon/blob/main/LICENSE)
 
 RCON client library for retro game servers of the Quake, GoldSrc, Source and BattlEye families, written in Rust.
@@ -13,7 +15,7 @@ Add gcon and Tokio to **`Cargo.toml`**:
 
 ```toml
 [dependencies]
-gcon = { git = "https://github.com/no42-org/gcon" }
+gcon = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -56,7 +58,7 @@ Build one family alone:
 
 ```toml
 [dependencies]
-gcon = { git = "https://github.com/no42-org/gcon", default-features = false, features = ["quake"] }
+gcon = { version = "0.1", default-features = false, features = ["quake"] }
 ```
 
 ## Supported games
